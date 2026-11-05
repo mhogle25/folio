@@ -78,7 +78,7 @@ pub const Runner = struct {
     eval_arena: std.heap.ArenaAllocator,
 
     // Commands deferred with %{ } — fired in order when the player confirms.
-    deferred_queue: std.ArrayListUnmanaged(lish.exec.Unit),
+    deferred_queue: std.ArrayList(lish.exec.Unit),
 
     // Position
     runner_state: RunnerState,
@@ -441,8 +441,8 @@ pub const Runner = struct {
 fn valueToString(value: lish.Value, allocator: Allocator) Allocator.Error![]const u8 {
     return switch (value) {
         .string => |str| str,
-        .int => |n| std.fmt.allocPrint(allocator, "{}", .{n}),
-        .float => |f| std.fmt.allocPrint(allocator, "{d}", .{f}),
+        .int => |n| allocator.print("{}", .{n}),
+        .float => |f| allocator.print("{d}", .{f}),
         .list => |items| listToText(items, allocator),
     };
 }
@@ -451,9 +451,9 @@ fn valueToString(value: lish.Value, allocator: Allocator) Allocator.Error![]cons
 /// Walks with an index-frame stack, so nesting depth is unbounded (no native
 /// recursion to overflow).
 fn listToText(items: []const ?lish.Value, allocator: Allocator) Allocator.Error![]const u8 {
-    var buf: std.ArrayListUnmanaged(u8) = .empty;
+    var buf: std.ArrayList(u8) = .empty;
 
-    var stack: std.ArrayListUnmanaged(TextFrame) = .empty;
+    var stack: std.ArrayList(TextFrame) = .empty;
     defer stack.deinit(allocator);
     try stack.append(allocator, .{ .items = items });
 
@@ -515,10 +515,10 @@ fn parseAndCompile(source: []const u8, allocator: Allocator) !prog_mod.Programme
 
 const TestTarget = struct {
     allocator: Allocator,
-    buffer: std.ArrayListUnmanaged(u8),
+    buffer: std.ArrayList(u8),
     clears: usize,
     /// Slices into the runner's eval arena — valid as long as the runner is alive.
-    error_log: std.ArrayListUnmanaged([]const u8),
+    error_log: std.ArrayList([]const u8),
 
     fn init(allocator: Allocator) TestTarget {
         return .{ .allocator = allocator, .buffer = .empty, .clears = 0, .error_log = .empty };

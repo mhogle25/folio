@@ -43,8 +43,8 @@ pub fn enableRawMode() !posix.termios {
     raw.lflag.ISIG = false;
     raw.lflag.IEXTEN = false;
     // Non-blocking reads
-    raw.cc[@intFromEnum(posix.V.MIN)] = 0;
-    raw.cc[@intFromEnum(posix.V.TIME)] = 0;
+    raw.cc[@backingInt(posix.V.MIN)] = 0;
+    raw.cc[@backingInt(posix.V.TIME)] = 0;
 
     try posix.tcsetattr(posix.STDIN_FILENO, .FLUSH, raw);
     return original;
@@ -78,7 +78,7 @@ pub const TerminalTarget = struct {
 
     fn appendText(_: *anyopaque, text: []const u8) void {
         var remaining = text;
-        while (std.mem.indexOfScalar(u8, remaining, '\n')) |idx| {
+        while (std.mem.findScalar(u8, remaining, '\n')) |idx| {
             rawWrite(posix.STDOUT_FILENO, remaining[0..idx]);
             rawWrite(posix.STDOUT_FILENO, "\r\n");
             remaining = remaining[idx + 1 ..];

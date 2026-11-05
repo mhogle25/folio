@@ -69,7 +69,7 @@ pub fn compile(script: *const Script, allocator: std.mem.Allocator) !CompileResu
     errdefer arena.deinit();
     const alloc = arena.allocator();
 
-    var node_errors: std.ArrayListUnmanaged(NodeError) = .empty;
+    var node_errors: std.ArrayList(NodeError) = .empty;
     var scenes: std.StringHashMapUnmanaged(ProgrammeScene) = .{};
 
     var scene_iter = script.scenes.iterator();
@@ -77,10 +77,10 @@ pub fn compile(script: *const Script, allocator: std.mem.Allocator) !CompileResu
         const scene_name = try alloc.dupe(u8, entry.key_ptr.*);
         const source_scene = entry.value_ptr.*;
 
-        var prog_beats: std.ArrayListUnmanaged(ProgrammeBeat) = .empty;
+        var prog_beats: std.ArrayList(ProgrammeBeat) = .empty;
 
         for (source_scene, 0..) |source_beat, beat_idx| {
-            var prog_nodes: std.ArrayListUnmanaged(ProgrammeNode) = .empty;
+            var prog_nodes: std.ArrayList(ProgrammeNode) = .empty;
 
             for (source_beat, 0..) |source_node, node_idx| {
                 if (try compileNode(alloc, source_node, scene_name, beat_idx, node_idx, &node_errors)) |prog_node| {
@@ -131,10 +131,10 @@ fn escapeChar(symbol: u8) ?u8 {
 fn processEscapes(
     alloc: std.mem.Allocator,
     raw: []const u8,
-    script_errors: *std.ArrayListUnmanaged(ScriptError),
+    script_errors: *std.ArrayList(ScriptError),
 ) !?[]const u8 {
-    if (std.mem.indexOfScalar(u8, raw, '\\') == null) return try alloc.dupe(u8, raw);
-    var buf = try std.ArrayListUnmanaged(u8).initCapacity(alloc, raw.len);
+    if (std.mem.findScalar(u8, raw, '\\') == null) return try alloc.dupe(u8, raw);
+    var buf = try std.ArrayList(u8).initCapacity(alloc, raw.len);
     var found_invalid = false;
     var i: usize = 0;
     while (i < raw.len) {
@@ -142,7 +142,7 @@ fn processEscapes(
             if (escapeChar(raw[i + 1])) |resolved| {
                 try buf.append(alloc, resolved);
             } else {
-                const msg = try std.fmt.allocPrint(alloc, "unknown escape sequence: \\{c}", .{raw[i + 1]});
+                const msg = try alloc.print("unknown escape sequence: \\{c}", .{raw[i + 1]});
                 try script_errors.append(alloc, .{ .message = msg });
                 found_invalid = true;
             }
@@ -162,9 +162,9 @@ fn compileStringNode(
     scene_name: []const u8,
     beat_index: usize,
     node_index: usize,
-    node_errors: *std.ArrayListUnmanaged(NodeError),
+    node_errors: *std.ArrayList(NodeError),
 ) !?[]const u8 {
-    var script_errors: std.ArrayListUnmanaged(ScriptError) = .empty;
+    var script_errors: std.ArrayList(ScriptError) = .empty;
     const result = try processEscapes(alloc, raw, &script_errors);
     if (script_errors.items.len > 0) {
         try node_errors.append(alloc, .{
@@ -184,7 +184,7 @@ fn compileNode(
     scene_name: []const u8,
     beat_index: usize,
     node_index: usize,
-    node_errors: *std.ArrayListUnmanaged(NodeError),
+    node_errors: *std.ArrayList(NodeError),
 ) !?ProgrammeNode {
     return switch (source_node) {
         .text => |str| .{ .text = try alloc.dupe(u8, str) },
@@ -221,7 +221,7 @@ fn validateLishNode(
     scene_name: []const u8,
     beat_index: usize,
     node_index: usize,
-    node_errors: *std.ArrayListUnmanaged(NodeError),
+    node_errors: *std.ArrayList(NodeError),
 ) !?lish.exec.Unit {
     const result = try lish.validation.validate(alloc, ast_node);
     switch (result) {

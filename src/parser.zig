@@ -23,8 +23,8 @@ pub fn parse(tokens: []const Token, allocator: std.mem.Allocator) !Script {
 
     var scenes: std.StringHashMapUnmanaged(Scene) = .{};
     var current_name: ?[]const u8 = null;
-    var current_beats: std.ArrayListUnmanaged(Beat) = .empty;
-    var current_nodes: std.ArrayListUnmanaged(Node) = .empty;
+    var current_beats: std.ArrayList(Beat) = .empty;
+    var current_nodes: std.ArrayList(Node) = .empty;
 
     for (tokens) |token| {
         switch (token.token_type) {
@@ -72,7 +72,7 @@ pub fn parse(tokens: []const Token, allocator: std.mem.Allocator) !Script {
 
 /// Close the current node list into a beat, trimming leading and trailing
 /// newline-only text nodes. The returned beat may be empty.
-fn closeBeatNodes(allocator: std.mem.Allocator, nodes: *std.ArrayListUnmanaged(Node)) !Beat {
+fn closeBeatNodes(allocator: std.mem.Allocator, nodes: *std.ArrayList(Node)) !Beat {
     var start: usize = 0;
     var end: usize = nodes.items.len;
     while (start < end and isNewlineText(nodes.items[start])) start += 1;
@@ -90,8 +90,8 @@ fn finalizeScene(
     allocator: std.mem.Allocator,
     scenes: *std.StringHashMapUnmanaged(Scene),
     name: ?[]const u8,
-    beats: *std.ArrayListUnmanaged(Beat),
-    nodes: *std.ArrayListUnmanaged(Node),
+    beats: *std.ArrayList(Beat),
+    nodes: *std.ArrayList(Node),
 ) !void {
     const scene_name = name orelse {
         // Discard any content appearing before the first scene declaration.

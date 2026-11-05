@@ -45,7 +45,7 @@ const Lexer = struct {
     }
 
     fn scan(self: *Lexer, allocator: std.mem.Allocator) ![]Token {
-        var tokens: std.ArrayListUnmanaged(Token) = .empty;
+        var tokens: std.ArrayList(Token) = .empty;
         errdefer tokens.deinit(allocator);
         while (true) {
             const next_tok = try self.next();
