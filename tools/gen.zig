@@ -43,13 +43,13 @@ const Constant = struct {
 fn collectCharacters() []const Constant {
     comptime {
         var out: []const Constant = &.{};
-        for (@typeInfo(token).@"struct".decls) |decl| {
-            const value = @field(token, decl.name);
+        for (@typeInfo(token).@"struct".decl_names) |decl_name| {
+            const value = @field(token, decl_name);
             switch (@typeInfo(@TypeOf(value))) {
                 .int, .comptime_int => {
                     const wide: i128 = value;
                     if (wide >= CHAR_MIN and wide <= CHAR_MAX) {
-                        out = out ++ &[_]Constant{.{ .name = decl.name, .value = wide }};
+                        out = out ++ &[_]Constant{.{ .name = decl_name, .value = wide }};
                     }
                 },
                 else => {},
@@ -72,7 +72,8 @@ fn longestName() comptime_int {
 }
 
 fn padding(comptime name: []const u8, comptime width: comptime_int) []const u8 {
-    return " " ** (width - name.len + 1);
+    const spaces: [width - name.len + 1]u8 = @splat(' ');
+    return &spaces;
 }
 
 fn jsValue(comptime value: i128) []const u8 {
