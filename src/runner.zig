@@ -404,7 +404,7 @@ pub const Runner = struct {
             return;
         };
         defer env.exitUnit(frame);
-        _ = env.processExpression(unit.root, self.scope) catch |err| {
+        _ = unit.root.proc(&env, self.scope) catch |err| {
             const message = switch (err) {
                 error.RuntimeError => if (env.runtime_error) |re| re.message else "unknown error",
                 error.OutOfMemory => "out of memory",
@@ -424,7 +424,7 @@ pub const Runner = struct {
             return "";
         };
         defer env.exitUnit(frame);
-        const result = env.processExpression(unit.root, self.scope) catch |err| {
+        const result = unit.root.proc(&env, self.scope) catch |err| {
             const message = switch (err) {
                 error.RuntimeError => if (env.runtime_error) |re| re.message else "unknown error",
                 error.OutOfMemory => "out of memory",
