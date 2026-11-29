@@ -9,6 +9,7 @@ jobs:
   test:
     name: folio
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       # folio's build.zig.zon pins `.lish = .path "../lish"`, so lish
       # must sit beside it. Tests against lish's main branch.
