@@ -437,7 +437,12 @@ pub const Runner = struct {
             return "";
         };
         const value = result orelse return "";
-        return valueToString(value, eval_alloc) catch return "";
+        return valueToString(value, eval_alloc) catch |err| switch (err) {
+            error.OutOfMemory => {
+                try self.render_target.reportError("out of memory");
+                return "";
+            },
+        };
     }
 };
 
@@ -1197,5 +1202,29 @@ test "continue and clear whose rendering fails stop their unit with a lish error
         try std.testing.expect(runner.loadScene("main"));
         _ = runner.advance(1000) catch |err| try std.testing.expectEqual(error.WriteFailed, err);
         try std.testing.expectEqualStrings(case.expected, target.reported.items[0]);
+    }
+}
+
+test "a value whose evaluation runs out of memory is reported, never shown as nothing" {
+    // Small to evaluate, 200 KB as text, so turning it into text needs fresh memory.
+    const line = "a hundred characters of dialogue, repeated until the text is far larger than the list holding it.";
+    var programme = try parseAndCompile("::main\n#{ fillby 2000 \"" ++ line ++ "\" }\n", std.testing.allocator);
+    defer programme.deinit();
+    var registry = lish.Registry.init(std.testing.allocator);
+    defer registry.deinit(std.testing.allocator);
+    try lish.builtins.registerAll(&registry, std.testing.allocator);
+
+    var fail_index: usize = 0;
+    while (true) : (fail_index += 1) {
+        var target = TestTarget.init(std.testing.allocator);
+        defer target.deinit();
+        var fail_once = lish.fail_once.FailOnceAllocator.init(std.testing.allocator, fail_index);
+        var runner = Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{}, fail_once.allocator());
+        defer runner.deinit();
+
+        try std.testing.expect(runner.loadScene("main"));
+        _ = try runner.advance(1000);
+        try std.testing.expect(target.output().len > 0 or target.error_log.items.len > 0);
+        if (!fail_once.failed) break;
     }
 }
