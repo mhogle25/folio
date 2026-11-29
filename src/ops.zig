@@ -74,7 +74,7 @@ const meta_end = Operation.Meta{
 };
 
 /// Register all folio runner ops into the given registry, bound to the given runner.
-pub fn registerAll(registry: *Registry, runner: *Runner, allocator: Allocator) Allocator.Error!void {
+pub fn registerAll(registry: *Registry, runner: *Runner, allocator: Allocator) lish.exec.RegisterOperationError!void {
     const g = registry.group(allocator, "folio");
     try g.register(op_instant,  Operation.fromBoundFn(Runner, instantOp,  runner, meta_instant));
     try g.register(op_ffwd,     Operation.fromBoundFn(Runner, ffwdOp,     runner, meta_ffwd));
@@ -91,7 +91,7 @@ pub fn registerAll(registry: *Registry, runner: *Runner, allocator: Allocator) A
 /// can describe folio's vocabulary without standing up a live session. Used by
 /// `--dump-ops` to expose folio ops to editor tooling. The registered call is a
 /// no-op: these entries describe the ops, they are never executed.
-pub fn registerMetadataInto(registry: *Registry, allocator: Allocator) Allocator.Error!void {
+pub fn registerMetadataInto(registry: *Registry, allocator: Allocator) lish.exec.RegisterOperationError!void {
     const g = registry.group(allocator, "folio");
     try g.register(op_instant,  Operation.fromFn(metadataNoop, meta_instant));
     try g.register(op_ffwd,     Operation.fromFn(metadataNoop, meta_ffwd));
