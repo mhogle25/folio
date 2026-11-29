@@ -31,7 +31,6 @@ pub const Programme = struct {
     }
 };
 
-
 pub const ScriptError = struct {
     message: []const u8,
 };
@@ -56,7 +55,6 @@ pub const CompileResult = union(enum) {
     ok: Programme,
     err: CompileErrors,
 };
-
 
 /// Compile a Script into an executable Programme by validating all embedded
 /// lish expressions. Returns a Programme on success or CompileErrors on failure.
@@ -242,7 +240,6 @@ fn validateLishNode(
     }
 }
 
-
 const lexer = @import("lexer.zig");
 const parser = @import("parser.zig");
 
@@ -372,7 +369,10 @@ test "escape sequences in instant_string are processed" {
             const beat = prog.getScene("main").?[0];
             try std.testing.expectEqualStrings("hello\nworld", beat[0].instant_string);
         },
-        .err => |*errors| { errors.deinit(); return error.TestUnexpectedResult; },
+        .err => |*errors| {
+            errors.deinit();
+            return error.TestUnexpectedResult;
+        },
     }
 }
 
@@ -386,7 +386,10 @@ test "escaped double quote in instant_string" {
             const beat = prog.getScene("main").?[0];
             try std.testing.expectEqualStrings("say \"hi\"", beat[0].instant_string);
         },
-        .err => |*errors| { errors.deinit(); return error.TestUnexpectedResult; },
+        .err => |*errors| {
+            errors.deinit();
+            return error.TestUnexpectedResult;
+        },
     }
 }
 
@@ -400,7 +403,10 @@ test "escaped single quote in char_string" {
             const beat = prog.getScene("main").?[0];
             try std.testing.expectEqualStrings("it's alive", beat[0].char_string);
         },
-        .err => |*errors| { errors.deinit(); return error.TestUnexpectedResult; },
+        .err => |*errors| {
+            errors.deinit();
+            return error.TestUnexpectedResult;
+        },
     }
 }
 
@@ -414,7 +420,10 @@ test "escaped backslash in instant_string" {
             const beat = prog.getScene("main").?[0];
             try std.testing.expectEqualStrings("path\\file", beat[0].instant_string);
         },
-        .err => |*errors| { errors.deinit(); return error.TestUnexpectedResult; },
+        .err => |*errors| {
+            errors.deinit();
+            return error.TestUnexpectedResult;
+        },
     }
 }
 
@@ -423,7 +432,10 @@ test "invalid escape in instant_string produces compile error" {
     defer script.deinit();
     var result = try compile(&script, std.testing.allocator);
     switch (result) {
-        .ok => |*prog| { prog.deinit(); return error.TestUnexpectedResult; },
+        .ok => |*prog| {
+            prog.deinit();
+            return error.TestUnexpectedResult;
+        },
         .err => |*errors| {
             defer errors.deinit();
             try std.testing.expectEqual(@as(usize, 1), errors.items.len);
@@ -439,7 +451,10 @@ test "invalid escape in char_string produces compile error" {
     defer script.deinit();
     var result = try compile(&script, std.testing.allocator);
     switch (result) {
-        .ok => |*prog| { prog.deinit(); return error.TestUnexpectedResult; },
+        .ok => |*prog| {
+            prog.deinit();
+            return error.TestUnexpectedResult;
+        },
         .err => |*errors| {
             defer errors.deinit();
             try std.testing.expectEqual(@as(usize, 1), errors.items.len);

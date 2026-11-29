@@ -57,99 +57,99 @@ const Lexer = struct {
 
     fn next(self: *Lexer) LexError!Token {
         while (true) {
-        if (self.at_line_start) self.skipSpaces();
+            if (self.at_line_start) self.skipSpaces();
 
-        if (self.pos >= self.source.len) {
-            return Token{ .token_type = .eof, .value = "", .line = self.line, .column = self.col };
-        }
+            if (self.pos >= self.source.len) {
+                return Token{ .token_type = .eof, .value = "", .line = self.line, .column = self.col };
+            }
 
-        const line = self.line;
-        const col = self.col;
-        const ch = self.source[self.pos];
-        self.error_offset = self.pos; // token start, for lex-error reporting
+            const line = self.line;
+            const col = self.col;
+            const ch = self.source[self.pos];
+            self.error_offset = self.pos; // token start, for lex-error reporting
 
-        if (self.at_line_start) {
-            // // comment: consume the line (including its newline) and retry.
-            if (ch == tok.COMMENT[0] and self.peekAt(1) == tok.COMMENT[1]) {
-                self.pos += tok.COMMENT.len;
-                self.col += tok.COMMENT.len;
-                self.skipToNewline();
-                if (self.pos < self.source.len and self.source[self.pos] == tok.NEWLINE) {
-                    self.pos += 1;
-                    self.line += 1;
-                    self.col = 1;
+            if (self.at_line_start) {
+                // // comment: consume the line (including its newline) and retry.
+                if (ch == tok.COMMENT[0] and self.peekAt(1) == tok.COMMENT[1]) {
+                    self.pos += tok.COMMENT.len;
+                    self.col += tok.COMMENT.len;
+                    self.skipToNewline();
+                    if (self.pos < self.source.len and self.source[self.pos] == tok.NEWLINE) {
+                        self.pos += 1;
+                        self.line += 1;
+                        self.col = 1;
+                    }
+                    self.at_line_start = true;
+                    continue;
                 }
+                if (ch == tok.SCENE_SIGIL and self.peekAt(1) == tok.SCENE_SIGIL) {
+                    return self.scanSceneDecl(line, col);
+                }
+                if (ch == tok.BEAT_SIGIL and self.peekAt(1) == tok.BEAT_SIGIL) {
+                    self.pos += 2;
+                    self.col += 2;
+                    self.skipToNewline();
+                    return Token{ .token_type = .beat_break, .value = "", .line = line, .column = col };
+                }
+            }
+
+            self.at_line_start = false;
+
+            if (ch == tok.NEWLINE) {
+                self.pos += 1;
+                self.line += 1;
+                self.col = 1;
                 self.at_line_start = true;
-                continue;
+                return Token{ .token_type = .text, .value = "\n", .line = line, .column = col };
             }
-            if (ch == tok.SCENE_SIGIL and self.peekAt(1) == tok.SCENE_SIGIL) {
-                return self.scanSceneDecl(line, col);
+
+            if (ch == tok.BLOCK_OPEN) {
+                self.pos += 1;
+                self.col += 1;
+                const content = try self.scanBraceContent();
+                return Token{ .token_type = .lish_inline, .value = content, .line = line, .column = col };
             }
-            if (ch == tok.BEAT_SIGIL and self.peekAt(1) == tok.BEAT_SIGIL) {
-                self.pos += 2;
-                self.col += 2;
-                self.skipToNewline();
-                return Token{ .token_type = .beat_break, .value = "", .line = line, .column = col };
-            }
-        }
 
-        self.at_line_start = false;
-
-        if (ch == tok.NEWLINE) {
-            self.pos += 1;
-            self.line += 1;
-            self.col = 1;
-            self.at_line_start = true;
-            return Token{ .token_type = .text, .value = "\n", .line = line, .column = col };
-        }
-
-        if (ch == tok.BLOCK_OPEN) {
-            self.pos += 1;
-            self.col += 1;
-            const content = try self.scanBraceContent();
-            return Token{ .token_type = .lish_inline, .value = content, .line = line, .column = col };
-        }
-
-        if (ch == tok.DEFER_SIGIL and self.peekAt(1) == tok.BLOCK_OPEN) {
-            self.pos += 2;
-            self.col += 2;
-            const content = try self.scanBraceContent();
-            return Token{ .token_type = .lish_defer, .value = content, .line = line, .column = col };
-        }
-
-        if (ch == tok.INSTANT_SIGIL) {
-            if (self.peekAt(1) == tok.QUOTE_DOUBLE or self.peekAt(1) == tok.QUOTE_SINGLE) {
-                const quote = self.source[self.pos + 1];
-                self.pos += 2;
-                self.col += 2;
-                const content = try self.scanQuotedString(quote);
-                return Token{ .token_type = .instant_string, .value = content, .line = line, .column = col };
-            }
-            if (self.peekAt(1) == tok.BLOCK_OPEN) {
+            if (ch == tok.DEFER_SIGIL and self.peekAt(1) == tok.BLOCK_OPEN) {
                 self.pos += 2;
                 self.col += 2;
                 const content = try self.scanBraceContent();
-                return Token{ .token_type = .instant_lish, .value = content, .line = line, .column = col };
+                return Token{ .token_type = .lish_defer, .value = content, .line = line, .column = col };
             }
-        }
 
-        if (ch == tok.CHAR_SIGIL) {
-            if (self.peekAt(1) == tok.QUOTE_DOUBLE or self.peekAt(1) == tok.QUOTE_SINGLE) {
-                const quote = self.source[self.pos + 1];
-                self.pos += 2;
-                self.col += 2;
-                const content = try self.scanQuotedString(quote);
-                return Token{ .token_type = .char_string, .value = content, .line = line, .column = col };
+            if (ch == tok.INSTANT_SIGIL) {
+                if (self.peekAt(1) == tok.QUOTE_DOUBLE or self.peekAt(1) == tok.QUOTE_SINGLE) {
+                    const quote = self.source[self.pos + 1];
+                    self.pos += 2;
+                    self.col += 2;
+                    const content = try self.scanQuotedString(quote);
+                    return Token{ .token_type = .instant_string, .value = content, .line = line, .column = col };
+                }
+                if (self.peekAt(1) == tok.BLOCK_OPEN) {
+                    self.pos += 2;
+                    self.col += 2;
+                    const content = try self.scanBraceContent();
+                    return Token{ .token_type = .instant_lish, .value = content, .line = line, .column = col };
+                }
             }
-            if (self.peekAt(1) == tok.BLOCK_OPEN) {
-                self.pos += 2;
-                self.col += 2;
-                const content = try self.scanBraceContent();
-                return Token{ .token_type = .char_lish, .value = content, .line = line, .column = col };
-            }
-        }
 
-        return self.scanPlainText(line, col);
+            if (ch == tok.CHAR_SIGIL) {
+                if (self.peekAt(1) == tok.QUOTE_DOUBLE or self.peekAt(1) == tok.QUOTE_SINGLE) {
+                    const quote = self.source[self.pos + 1];
+                    self.pos += 2;
+                    self.col += 2;
+                    const content = try self.scanQuotedString(quote);
+                    return Token{ .token_type = .char_string, .value = content, .line = line, .column = col };
+                }
+                if (self.peekAt(1) == tok.BLOCK_OPEN) {
+                    self.pos += 2;
+                    self.col += 2;
+                    const content = try self.scanBraceContent();
+                    return Token{ .token_type = .char_lish, .value = content, .line = line, .column = col };
+                }
+            }
+
+            return self.scanPlainText(line, col);
         } // while (true)
     }
 
@@ -258,7 +258,6 @@ const Lexer = struct {
         }
     }
 };
-
 
 test "empty source" {
     const tokens = try tokenize("", std.testing.allocator);

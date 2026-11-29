@@ -105,7 +105,6 @@ fn finalizeScene(
     try scenes.put(allocator, scene_name, scene);
 }
 
-
 const lexer = @import("lexer.zig");
 
 fn parseSource(source: []const u8, allocator: std.mem.Allocator) !Script {

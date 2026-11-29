@@ -13,7 +13,6 @@ pub fn main(init: std.process.Init) !void {
     const stdout = &stdout_writer.interface;
     const stderr = &stderr_writer.interface;
 
-
     var arg_iter = init.minimal.args.iterate();
     _ = arg_iter.next(); // skip argv[0]
 
@@ -41,7 +40,6 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
-
     var compile_result = folio.compileFile(io, script_path, allocator) catch |err| {
         stderr.print("folio: error loading \"{s}\": {s}\n", .{ script_path, @errorName(err) }) catch {};
         std.process.exit(1);
@@ -57,11 +55,9 @@ pub fn main(init: std.process.Init) !void {
     };
     defer prog.deinit();
 
-
     var terminal_target = terminal_mod.TerminalTarget{};
     const folio_session = try folio.FolioSession.init(&prog, terminal_target.renderTarget(), .{}, allocator);
     defer folio_session.deinit();
-
 
     stdout.print("folio: playing \"{s}\" (scene: {s})\n\n", .{ script_path, scene_name }) catch {};
 
@@ -69,7 +65,6 @@ pub fn main(init: std.process.Init) !void {
         stderr.print("folio: scene \"{s}\" not found\n", .{scene_name}) catch {};
         std.process.exit(1);
     }
-
 
     const original_termios = terminal_mod.enableRawMode() catch {
         terminal_mod.runLoop(io, folio_session, false);

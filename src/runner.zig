@@ -8,7 +8,6 @@ const ProgrammeScene = prog_mod.ProgrammeScene;
 const ProgrammeBeat = prog_mod.ProgrammeBeat;
 const ProgrammeNode = prog_mod.ProgrammeNode;
 
-
 /// Interface for receiving runner output. Implement by constructing a
 /// RenderTarget with a context pointer and a Vtable of function pointers.
 pub const RenderTarget = struct {
@@ -44,7 +43,6 @@ pub const RenderTarget = struct {
     }
 };
 
-
 pub const RunnerConfig = struct {
     /// Characters emitted per second during typewriter effect.
     chars_per_sec: f64 = 60.0,
@@ -54,7 +52,6 @@ pub const RunnerConfig = struct {
     instant_mode: bool = false,
 };
 
-
 pub const RunnerState = enum {
     /// Typewriter is actively emitting characters.
     emitting,
@@ -63,7 +60,6 @@ pub const RunnerState = enum {
     /// Scene complete; no more beats.
     done,
 };
-
 
 pub const Runner = struct {
     // Consumer-provided (borrowed — must outlive the Runner)
@@ -223,7 +219,6 @@ pub const Runner = struct {
     pub fn getState(self: *const Runner) RunnerState {
         return self.runner_state;
     }
-
 
     fn currentBeat(self: *const Runner) ?ProgrammeBeat {
         if (self.beat_index >= self.scene.len) return null;
@@ -435,7 +430,6 @@ pub const Runner = struct {
         const value = result orelse return "";
         return valueToString(value, eval_alloc) catch return "";
     }
-
 };
 
 fn valueToString(value: lish.Value, allocator: Allocator) Allocator.Error![]const u8 {
@@ -490,7 +484,6 @@ const TextFrame = struct {
     index: usize = 0,
     emitted_any: bool = false,
 };
-
 
 const lexer = @import("lexer.zig");
 const parser = @import("parser.zig");
@@ -767,7 +760,6 @@ test "last section confirm results in done" {
     try std.testing.expectEqual(RunnerState.done, runner.getState());
 }
 
-
 /// Test-only op that increments a counter each time it is called.
 const FireCounter = struct {
     count: usize = 0,
@@ -900,7 +892,6 @@ test "lish_defer fires in declaration order" {
     try std.testing.expectEqual(@as(usize, 2), counter.count);
 }
 
-
 test "lish_inline runtime error is reported" {
     // 'unknown' is not registered — should produce a runtime error
     var prog = try parseAndCompile("::main\nA{ unknown }B", std.testing.allocator);
@@ -960,7 +951,6 @@ test "instant_lish runtime error is reported and output is empty" {
     try std.testing.expectEqual(@as(usize, 1), target.error_log.items.len);
     try std.testing.expectEqualStrings("", target.output());
 }
-
 
 const ops_mod = @import("ops.zig");
 

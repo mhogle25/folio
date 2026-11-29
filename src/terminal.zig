@@ -12,7 +12,6 @@ fn rawWrite(fd: posix.fd_t, bytes: []const u8) void {
     _ = std.os.linux.write(fd, bytes.ptr, bytes.len);
 }
 
-
 var global_original_termios: ?posix.termios = null;
 
 fn sigintHandler(_: posix.SIG) callconv(.c) void {
@@ -54,7 +53,6 @@ pub fn disableRawMode(original: posix.termios) void {
     posix.tcsetattr(posix.STDIN_FILENO, .FLUSH, original) catch {};
     global_original_termios = null;
 }
-
 
 pub const TerminalTarget = struct {
     pub fn renderTarget(self: *TerminalTarget) RenderTarget {
@@ -99,7 +97,6 @@ pub const TerminalTarget = struct {
     }
 };
 
-
 pub fn printCompileErrors(errors: *const folio.programme.CompileErrors, writer: *std.Io.Writer) void {
     for (errors.items) |node_err| {
         for (node_err.errors) |script_err| {
@@ -112,7 +109,6 @@ pub fn printCompileErrors(errors: *const folio.programme.CompileErrors, writer: 
         }
     }
 }
-
 
 pub fn runLoop(io: std.Io, folio_session: *folio.FolioSession, is_terminal: bool) void {
     var last = std.Io.Timestamp.now(io, .awake);

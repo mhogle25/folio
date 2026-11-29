@@ -8,16 +8,15 @@ pub const TokenType = enum {
     instant_string,
     instant_lish,
     char_lish,
-    eof
+    eof,
 };
 
 pub const Token = struct {
     token_type: TokenType,
     value: []const u8,
     line: u32,
-    column: u32
+    column: u32,
 };
-
 
 pub const SCENE_SIGIL = ':';
 pub const BEAT_SIGIL = ';';
@@ -32,4 +31,3 @@ pub const BACKSLASH = '\\';
 pub const NEWLINE = '\n';
 pub const CARRIAGE_RETURN = '\r';
 pub const COMMENT = "//";
-

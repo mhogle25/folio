@@ -27,6 +27,10 @@ jobs:
       - name: zig build test
         working-directory: folio
         run: zig build test
+      # Code is zig fmt output; fail on anything it would reformat.
+      - name: formatted with zig fmt
+        working-directory: folio
+        run: zig fmt --check src test tools build.zig
       # The generated/ constants are committed and vendored by tree-sitter-folio;
       # fail if they drift from token.zig.
       - name: generated artifacts up to date
