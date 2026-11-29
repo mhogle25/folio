@@ -137,7 +137,7 @@ fn speedOp(self: *Runner, args: Args) ExecError!?lish.Value {
         self.config.chars_per_sec = self.base_chars_per_sec;
         return null;
     }
-    const value = try args.resolveSingle();
+    const value = try args.resolveSingle(op_speed);
     switch (value) {
         .string => |str| self.config.chars_per_sec = speed_presets.get(str) orelse
             return args.env.fail(.invalid_argument, op_speed ++ ": expected a number or a named speed preset"),
@@ -151,7 +151,7 @@ fn speedOp(self: *Runner, args: Args) ExecError!?lish.Value {
 /// Pause the typewriter for a duration. Accepts a number (milliseconds) or one of:
 ///   "short" = 250, "medium" = 500, "long" = 1000
 fn delayOp(self: *Runner, args: Args) ExecError!?lish.Value {
-    const value = try args.resolveSingle();
+    const value = try args.resolveSingle(op_delay);
     switch (value) {
         .string => |str| self.pause_remaining = delay_presets.get(str) orelse
             return args.env.fail(.invalid_argument, op_delay ++ ": expected a number or a named delay preset"),
@@ -165,7 +165,7 @@ fn delayOp(self: *Runner, args: Args) ExecError!?lish.Value {
 /// Jump to a named scene.
 fn sceneOp(self: *Runner, args: Args) ExecError!?lish.Value {
     var name_buf: [256]u8 = undefined;
-    const name = try (try args.single()).resolveString(&name_buf);
+    const name = try (try args.single(op_scene)).resolveString(op_scene, &name_buf);
     if (!self.loadScene(name)) {
         return args.env.fail(.invalid_argument, op_scene ++ ": unknown scene name");
     }
