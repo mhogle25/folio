@@ -49,9 +49,7 @@ pub const FolioSession = struct {
         try lish.builtins.registerAll(&self.registry, allocator);
         try lish.stdlib.register(&self.registry, allocator);
 
-        for (config.fragments) |fragment| {
-            try fragment(&self.registry, allocator);
-        }
+        try lish.loadFragments(&self.registry, allocator, config.fragments);
 
         // runner borrows &self.registry — stable because self is heap-allocated.
         self.runner = Runner.init(
