@@ -173,23 +173,25 @@ fn sceneOp(self: *Runner, args: Args) ExecError!?lish.Value {
 
 /// Flush and immediately advance to the next beat without waiting for confirm.
 fn skipOp(self: *Runner, args: Args) ExecError!?lish.Value {
-    _ = args;
-    self.skipBeat();
+    self.skipBeat() catch return outputFailed(args, op_skip);
     return null;
 }
 
 /// Flush the current beat to waiting state without advancing.
 fn continueOp(self: *Runner, args: Args) ExecError!?lish.Value {
-    _ = args;
-    self.continueBeat();
+    self.continueBeat() catch return outputFailed(args, op_continue);
     return null;
 }
 
 /// Clear the render target.
 fn clearOp(self: *Runner, args: Args) ExecError!?lish.Value {
-    _ = args;
-    self.render_target.clear();
+    self.render_target.clear() catch return outputFailed(args, op_clear);
     return null;
+}
+
+fn outputFailed(args: Args, comptime op: []const u8) ExecError {
+    // An op's error type is lish's, so a render failure becomes a lish error that stops the script.
+    return args.env.fail(.internal, "'" ++ op ++ "' couldn't write its output");
 }
 
 /// Immediately end the scene, bypassing any remaining beats.

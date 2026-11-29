@@ -6,23 +6,39 @@ const runner_mod = folio.runner;
 const RenderTarget = runner_mod.RenderTarget;
 const RunnerState = runner_mod.RunnerState;
 
-// Raw syscall write to a fd. Used by signal handlers and render callbacks
-// that don't have access to a std.Io context.
-fn rawWrite(fd: posix.fd_t, bytes: []const u8) void {
-    _ = std.os.linux.write(fd, bytes.ptr, bytes.len);
-}
+const POLL_TIMEOUT_MS = 16;
+const WAITING_PROMPT = "\r\n\u{25b6} ";
+const SECTION_BREAK = "\r\n\r\n---\r\n\r\n";
+const KEY_ENTER = '\r';
+const KEY_SPACE = ' ';
+const KEY_QUIT = 'q';
+const KEY_CTRL_C = 0x03;
 
 var global_original_termios: ?posix.termios = null;
 
 fn sigintHandler(_: posix.SIG) callconv(.c) void {
     if (global_original_termios) |original| {
+        // A signal handler has nowhere to report a failed restore, and folio exits right after.
         posix.tcsetattr(posix.STDIN_FILENO, .FLUSH, original) catch {};
     }
-    rawWrite(posix.STDOUT_FILENO, "\n");
+    writeFromSignalHandler(posix.STDOUT_FILENO, "\n");
     std.process.exit(130);
 }
 
-pub fn enableRawMode() !posix.termios {
+fn writeFromSignalHandler(fd: posix.fd_t, bytes: []const u8) void {
+    // A signal handler has no std.Io to write with, so it writes to the file descriptor directly.
+    var remaining = bytes;
+    while (remaining.len > 0) {
+        const result = posix.system.write(fd, remaining.ptr, remaining.len);
+        switch (posix.errno(result)) {
+            .SUCCESS => remaining = remaining[@intCast(result)..],
+            .INTR => continue,
+            else => return,
+        }
+    }
+}
+
+pub fn enableRawMode() posix.TermiosSetError!posix.termios {
     const original = try posix.tcgetattr(posix.STDIN_FILENO);
     global_original_termios = original;
 
@@ -49,12 +65,19 @@ pub fn enableRawMode() !posix.termios {
     return original;
 }
 
-pub fn disableRawMode(original: posix.termios) void {
-    posix.tcsetattr(posix.STDIN_FILENO, .FLUSH, original) catch {};
+pub fn disableRawMode(original: posix.termios) posix.TermiosSetError!void {
     global_original_termios = null;
+    try posix.tcsetattr(posix.STDIN_FILENO, .FLUSH, original);
 }
 
+/// Raw-mode output: every newline goes out as `\r\n`, and each call flushes so typing shows as it happens.
 pub const TerminalTarget = struct {
+    writer: *std.Io.Writer,
+
+    pub fn init(writer: *std.Io.Writer) TerminalTarget {
+        return .{ .writer = writer };
+    }
+
     pub fn renderTarget(self: *TerminalTarget) RenderTarget {
         return .{ .context = self, .vtable = &vtable };
     }
@@ -66,51 +89,66 @@ pub const TerminalTarget = struct {
         .reportError = reportError,
     };
 
-    fn appendChar(_: *anyopaque, char: u8) void {
+    fn fromContext(context: *anyopaque) *TerminalTarget {
+        return @ptrCast(@alignCast(context));
+    }
+
+    fn appendChar(context: *anyopaque, char: u8) RenderTarget.Error!void {
+        const target = fromContext(context);
         if (char == '\n') {
-            rawWrite(posix.STDOUT_FILENO, "\r\n");
+            try target.writer.writeAll("\r\n");
         } else {
-            rawWrite(posix.STDOUT_FILENO, &[1]u8{char});
+            try target.writer.writeByte(char);
         }
+        try target.writer.flush();
     }
 
-    fn appendText(_: *anyopaque, text: []const u8) void {
-        var remaining = text;
-        while (std.mem.findScalar(u8, remaining, '\n')) |idx| {
-            rawWrite(posix.STDOUT_FILENO, remaining[0..idx]);
-            rawWrite(posix.STDOUT_FILENO, "\r\n");
-            remaining = remaining[idx + 1 ..];
-        }
-        if (remaining.len > 0) {
-            rawWrite(posix.STDOUT_FILENO, remaining);
-        }
+    fn appendText(context: *anyopaque, text: []const u8) RenderTarget.Error!void {
+        const target = fromContext(context);
+        try writeLines(target.writer, text);
+        try target.writer.flush();
     }
 
-    fn clear(_: *anyopaque) void {
-        rawWrite(posix.STDOUT_FILENO, "\r\n\r\n---\r\n\r\n");
+    fn clear(context: *anyopaque) RenderTarget.Error!void {
+        const target = fromContext(context);
+        try target.writer.writeAll(SECTION_BREAK);
+        try target.writer.flush();
     }
 
-    fn reportError(_: *anyopaque, message: []const u8) void {
-        rawWrite(posix.STDOUT_FILENO, "\r\n\x1b[31m[error] ");
-        rawWrite(posix.STDOUT_FILENO, message);
-        rawWrite(posix.STDOUT_FILENO, "\x1b[0m\r\n");
+    fn reportError(context: *anyopaque, message: []const u8) RenderTarget.Error!void {
+        const target = fromContext(context);
+        try target.writer.writeAll("\r\n\x1b[31m[error] ");
+        try writeLines(target.writer, message);
+        try target.writer.writeAll("\x1b[0m\r\n");
+        try target.writer.flush();
     }
 };
 
-pub fn printCompileErrors(errors: *const folio.programme.CompileErrors, writer: *std.Io.Writer) void {
+fn writeLines(writer: *std.Io.Writer, text: []const u8) std.Io.Writer.Error!void {
+    var remaining = text;
+    while (std.mem.findScalar(u8, remaining, '\n')) |index| {
+        try writer.writeAll(remaining[0..index]);
+        try writer.writeAll("\r\n");
+        remaining = remaining[index + 1 ..];
+    }
+    try writer.writeAll(remaining);
+}
+
+pub fn printCompileErrors(errors: *const folio.programme.CompileErrors, writer: *std.Io.Writer) std.Io.Writer.Error!void {
     for (errors.items) |node_err| {
         for (node_err.errors) |script_err| {
-            writer.print("folio: [{s} beat {d} node {d}] {s}\n", .{
+            try writer.print("folio: [{s} beat {d} node {d}] {s}\n", .{
                 node_err.scene,
                 node_err.beat_index,
                 node_err.node_index,
                 script_err.message,
-            }) catch {};
+            });
         }
     }
 }
 
-pub fn runLoop(io: std.Io, folio_session: *folio.FolioSession, is_terminal: bool) void {
+/// Plays until the scene is done or the player quits. A render, poll or read failure is returned.
+pub fn runLoop(io: std.Io, folio_session: *folio.FolioSession, writer: *std.Io.Writer, is_terminal: bool) !void {
     var last = std.Io.Timestamp.now(io, .awake);
     var waiting_prompt_shown = false;
 
@@ -119,17 +157,18 @@ pub fn runLoop(io: std.Io, folio_session: *folio.FolioSession, is_terminal: bool
         const delta_ns = last.durationTo(now).nanoseconds;
         last = now;
         const delta_ms = @as(f64, @floatFromInt(delta_ns)) / 1_000_000.0;
-        _ = folio_session.advance(delta_ms);
+        _ = try folio_session.advance(delta_ms);
 
         if (folio_session.getState() == .waiting and !waiting_prompt_shown) {
-            rawWrite(posix.STDOUT_FILENO, "\r\n\u{25b6} ");
+            try writer.writeAll(WAITING_PROMPT);
+            try writer.flush();
             waiting_prompt_shown = true;
         }
 
         if (!is_terminal) {
             if (folio_session.getState() == .waiting) {
                 waiting_prompt_shown = false;
-                folio_session.confirm();
+                try folio_session.confirm();
             }
             continue;
         }
@@ -139,24 +178,35 @@ pub fn runLoop(io: std.Io, folio_session: *folio.FolioSession, is_terminal: bool
             .events = posix.POLL.IN,
             .revents = 0,
         }};
-        _ = posix.poll(&fds, 16) catch continue;
+        _ = try posix.poll(&fds, POLL_TIMEOUT_MS);
         if (fds[0].revents & posix.POLL.IN == 0) continue;
 
         var byte: u8 = undefined;
-        const n = posix.read(posix.STDIN_FILENO, (&byte)[0..1]) catch break;
-        if (n == 0) continue;
+        const count = try posix.read(posix.STDIN_FILENO, (&byte)[0..1]);
+        if (count == 0) continue;
 
         switch (byte) {
-            '\r', ' ' => {
-                if (folio_session.getState() == .waiting) {
-                    waiting_prompt_shown = false;
-                    folio_session.confirm();
-                } else if (folio_session.getState() == .emitting) {
-                    folio_session.confirm();
-                }
+            KEY_ENTER, KEY_SPACE => {
+                if (folio_session.getState() == .waiting) waiting_prompt_shown = false;
+                try folio_session.confirm();
             },
-            'q', 0x03 => break,
+            KEY_QUIT, KEY_CTRL_C => break,
             else => {},
         }
     }
+}
+
+test "the terminal target writes newlines as \r\n and returns a failed write" {
+    var buffer: [64]u8 = undefined;
+    var output = std.Io.Writer.fixed(&buffer);
+    var target = TerminalTarget.init(&output);
+    const render_target = target.renderTarget();
+    try render_target.appendText("a\nb");
+    try render_target.appendChar('\n');
+    try std.testing.expectEqualStrings("a\r\nb\r\n", output.buffered());
+
+    var dead_output = std.Io.Writer.fixed(&.{});
+    var dead_target = TerminalTarget.init(&dead_output);
+    try std.testing.expectError(error.WriteFailed, dead_target.renderTarget().appendText("x"));
+    try std.testing.expectError(error.WriteFailed, dead_target.renderTarget().reportError("x"));
 }

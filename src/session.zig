@@ -77,15 +77,72 @@ pub const FolioSession = struct {
         return self.runner.loadScene(name);
     }
 
-    pub fn advance(self: *FolioSession, delta_ms: f64) RunnerState {
+    pub fn advance(self: *FolioSession, delta_ms: f64) RenderTarget.Error!RunnerState {
         return self.runner.advance(delta_ms);
     }
 
-    pub fn confirm(self: *FolioSession) void {
-        self.runner.confirm();
+    pub fn confirm(self: *FolioSession) RenderTarget.Error!void {
+        return self.runner.confirm();
     }
 
     pub fn getState(self: *const FolioSession) RunnerState {
         return self.runner.getState();
     }
 };
+
+const lexer = @import("lexer.zig");
+const parser = @import("parser.zig");
+
+const FailingTarget = struct {
+    fn init() FailingTarget {
+        return .{};
+    }
+
+    fn renderTarget(self: *FailingTarget) RenderTarget {
+        return .{ .context = self, .vtable = &vtable };
+    }
+
+    const vtable = RenderTarget.Vtable{
+        .appendChar = appendChar,
+        .appendText = appendText,
+        .clear = clear,
+        .reportError = reportError,
+    };
+
+    fn appendChar(_: *anyopaque, _: u8) RenderTarget.Error!void {
+        return error.WriteFailed;
+    }
+
+    fn appendText(_: *anyopaque, _: []const u8) RenderTarget.Error!void {
+        return error.WriteFailed;
+    }
+
+    fn clear(_: *anyopaque) RenderTarget.Error!void {
+        return error.WriteFailed;
+    }
+
+    fn reportError(_: *anyopaque, _: []const u8) RenderTarget.Error!void {
+        return error.WriteFailed;
+    }
+};
+
+test "the session passes a failed render up from advance and confirm" {
+    const tokens = try lexer.tokenize("::main\nHello.\n", std.testing.allocator);
+    defer std.testing.allocator.free(tokens);
+    var script = try parser.parse(tokens, std.testing.allocator);
+    defer script.deinit();
+    var compiled = try prog_mod.compile(&script, std.testing.allocator);
+    defer switch (compiled) {
+        .ok => |*programme| programme.deinit(),
+        .err => |*errors| errors.deinit(),
+    };
+    const programme = &compiled.ok;
+
+    var target = FailingTarget.init();
+    const session = try FolioSession.init(programme, target.renderTarget(), .{}, std.testing.allocator);
+    defer session.deinit();
+
+    try std.testing.expect(session.loadScene("main"));
+    try std.testing.expectError(error.WriteFailed, session.advance(1000));
+    try std.testing.expectError(error.WriteFailed, session.confirm());
+}

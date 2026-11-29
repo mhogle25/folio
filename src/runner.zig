@@ -14,32 +14,34 @@ pub const RenderTarget = struct {
     context: *anyopaque,
     vtable: *const Vtable,
 
+    pub const Error = std.Io.Writer.Error;
+
     pub const Vtable = struct {
         /// Called once per character during typewriter emission.
-        appendChar: *const fn (*anyopaque, u8) void,
+        appendChar: *const fn (*anyopaque, u8) Error!void,
         /// Called to emit a string all at once (instant display).
-        appendText: *const fn (*anyopaque, []const u8) void,
+        appendText: *const fn (*anyopaque, []const u8) Error!void,
         /// Called when transitioning to the next section.
-        clear: *const fn (*anyopaque) void,
+        clear: *const fn (*anyopaque) Error!void,
         /// Called when a lish expression fails at runtime. message is valid only
         /// for the duration of the call — copy it if you need to retain it.
-        reportError: *const fn (*anyopaque, []const u8) void,
+        reportError: *const fn (*anyopaque, []const u8) Error!void,
     };
 
-    pub fn appendChar(self: RenderTarget, char: u8) void {
-        self.vtable.appendChar(self.context, char);
+    pub fn appendChar(self: RenderTarget, char: u8) Error!void {
+        return self.vtable.appendChar(self.context, char);
     }
 
-    pub fn appendText(self: RenderTarget, text: []const u8) void {
-        self.vtable.appendText(self.context, text);
+    pub fn appendText(self: RenderTarget, text: []const u8) Error!void {
+        return self.vtable.appendText(self.context, text);
     }
 
-    pub fn clear(self: RenderTarget) void {
-        self.vtable.clear(self.context);
+    pub fn clear(self: RenderTarget) Error!void {
+        return self.vtable.clear(self.context);
     }
 
-    pub fn reportError(self: RenderTarget, message: []const u8) void {
-        self.vtable.reportError(self.context, message);
+    pub fn reportError(self: RenderTarget, message: []const u8) Error!void {
+        return self.vtable.reportError(self.context, message);
     }
 };
 
@@ -160,7 +162,7 @@ pub const Runner = struct {
     /// Advance the runner by delta_ms milliseconds. Drains any active delay
     /// first, then emits characters. Surplus time after a delay expires carries
     /// over into character emission. Returns the current state after advancement.
-    pub fn advance(self: *Runner, delta_ms: f64) RunnerState {
+    pub fn advance(self: *Runner, delta_ms: f64) RenderTarget.Error!RunnerState {
         if (self.runner_state != .emitting) return self.runner_state;
 
         var remaining = delta_ms;
@@ -177,7 +179,7 @@ pub const Runner = struct {
         self.char_timer += remaining;
         const ms_per_char = 1000.0 / self.config.chars_per_sec;
 
-        while (self.step(ms_per_char)) {
+        while (try self.step(ms_per_char)) {
             if (self.pause_remaining > 0) break;
         }
 
@@ -189,25 +191,25 @@ pub const Runner = struct {
     ///   emitting + !confirm_skips: no effect
     ///   waiting: advance to next beat (or done)
     ///   done: no effect
-    pub fn confirm(self: *Runner) void {
+    pub fn confirm(self: *Runner) RenderTarget.Error!void {
         switch (self.runner_state) {
-            .emitting => if (self.config.confirm_skips) self.flushBeat(),
-            .waiting => self.advanceBeat(),
+            .emitting => if (self.config.confirm_skips) try self.flushBeat(),
+            .waiting => try self.advanceBeat(),
             .done => {},
         }
     }
 
     /// Flush the current beat instantly without advancing. Transitions to waiting.
     /// Intended for use by the continue op.
-    pub fn continueBeat(self: *Runner) void {
-        self.flushBeat();
+    pub fn continueBeat(self: *Runner) RenderTarget.Error!void {
+        try self.flushBeat();
     }
 
     /// Flush the current beat instantly and immediately advance to the next.
     /// Intended for use by the skip op.
-    pub fn skipBeat(self: *Runner) void {
-        self.flushBeat();
-        self.advanceBeat();
+    pub fn skipBeat(self: *Runner) RenderTarget.Error!void {
+        try self.flushBeat();
+        try self.advanceBeat();
     }
 
     /// Immediately end the scene regardless of remaining beats.
@@ -242,14 +244,14 @@ pub const Runner = struct {
 
     /// Process one step of the runner. Returns true if more processing may
     /// be possible this frame, false if we should stop (timer exhausted or done).
-    fn step(self: *Runner, ms_per_char: f64) bool {
+    fn step(self: *Runner, ms_per_char: f64) RenderTarget.Error!bool {
         if (self.runner_state != .emitting) return false;
 
         // If we have pending chars in the current text node, try to drip one.
         if (self.current_text.len > 0) {
             if (self.char_index < self.current_text.len) {
                 if (self.char_timer < ms_per_char) return false;
-                self.render_target.appendChar(self.current_text[self.char_index]);
+                try self.render_target.appendChar(self.current_text[self.char_index]);
                 self.char_index += 1;
                 self.char_timer -= ms_per_char;
                 return true;
@@ -267,7 +269,7 @@ pub const Runner = struct {
     /// Free nodes (instant, void) are consumed immediately and return true.
     /// Char nodes set current_text and return true (to drip on next step).
     /// Returns false when the section is exhausted (sets state to waiting).
-    fn loadNode(self: *Runner) bool {
+    fn loadNode(self: *Runner) RenderTarget.Error!bool {
         const beat = self.currentBeat() orelse {
             self.runner_state = .waiting;
             return false;
@@ -282,29 +284,29 @@ pub const Runner = struct {
             .lish_inline => |expr| {
                 // Fires at typewriter position — immediately before the next character.
                 self.node_index += 1;
-                self.executeSideEffect(expr);
+                try self.executeSideEffect(expr);
                 return true;
             },
             .lish_defer => |expr| {
                 // Queued for confirm time — fires when the player advances.
                 self.node_index += 1;
-                self.deferred_queue.append(self.allocator, expr) catch {};
+                try self.deferUnit(expr);
                 return true;
             },
             .instant_string => |str| {
-                self.render_target.appendText(str);
+                try self.render_target.appendText(str);
                 self.node_index += 1;
                 return true;
             },
             .instant_lish => |expr| {
-                const str = self.evaluateToString(expr);
-                if (str.len > 0) self.render_target.appendText(str);
+                const str = try self.evaluateToString(expr);
+                if (str.len > 0) try self.render_target.appendText(str);
                 self.node_index += 1;
                 return true;
             },
             .text => |str| {
                 if (self.instant_mode) {
-                    self.render_target.appendText(str);
+                    try self.render_target.appendText(str);
                     self.node_index += 1;
                     return true;
                 }
@@ -320,7 +322,7 @@ pub const Runner = struct {
             },
             .char_lish => |expr| {
                 // Always char-by-char; evaluate once then drip.
-                self.current_text = self.evaluateToString(expr);
+                self.current_text = try self.evaluateToString(expr);
                 self.char_index = 0;
                 return true;
             },
@@ -328,7 +330,7 @@ pub const Runner = struct {
     }
 
     /// Flush all remaining content in the current beat instantly.
-    fn flushBeat(self: *Runner) void {
+    fn flushBeat(self: *Runner) RenderTarget.Error!void {
         const beat = self.currentBeat() orelse {
             self.runner_state = .waiting;
             return;
@@ -337,7 +339,7 @@ pub const Runner = struct {
         // Emit any remaining chars of the current text node.
         if (self.current_text.len > 0) {
             if (self.char_index < self.current_text.len) {
-                self.render_target.appendText(self.current_text[self.char_index..]);
+                try self.render_target.appendText(self.current_text[self.char_index..]);
             }
             self.current_text = "";
             self.char_index = 0;
@@ -349,13 +351,13 @@ pub const Runner = struct {
             const prog_node = beat[self.node_index];
             self.node_index += 1;
             switch (prog_node) {
-                .lish_inline => |expr| self.executeSideEffect(expr),
-                .lish_defer => |expr| self.deferred_queue.append(self.allocator, expr) catch {},
-                .text, .char_string => |str| self.render_target.appendText(str),
-                .instant_string => |str| self.render_target.appendText(str),
+                .lish_inline => |expr| try self.executeSideEffect(expr),
+                .lish_defer => |expr| try self.deferUnit(expr),
+                .text, .char_string => |str| try self.render_target.appendText(str),
+                .instant_string => |str| try self.render_target.appendText(str),
                 .char_lish, .instant_lish => |expr| {
-                    const str = self.evaluateToString(expr);
-                    if (str.len > 0) self.render_target.appendText(str);
+                    const str = try self.evaluateToString(expr);
+                    if (str.len > 0) try self.render_target.appendText(str);
                 },
             }
         }
@@ -363,7 +365,7 @@ pub const Runner = struct {
         self.runner_state = .waiting;
     }
 
-    fn advanceBeat(self: *Runner) void {
+    fn advanceBeat(self: *Runner) RenderTarget.Error!void {
         // Drain deferred queue by swapping it out before iterating.
         // This keeps the list stable even if a command (e.g. scene op) calls
         // enterBeat() and clears self.deferred_queue mid-execution.
@@ -372,10 +374,10 @@ pub const Runner = struct {
         defer pending.deinit(self.allocator);
 
         for (pending.items) |expr| {
-            self.executeSideEffect(expr);
+            try self.executeSideEffect(expr);
         }
 
-        self.render_target.clear();
+        try self.render_target.clear();
 
         // If a deferred command changed runner state (e.g. scene op called
         // loadScene which called enterBeat), don't auto-advance.
@@ -389,14 +391,19 @@ pub const Runner = struct {
         self.enterBeat();
     }
 
-    fn executeSideEffect(self: *Runner, unit: lish.exec.Unit) void {
+    fn deferUnit(self: *Runner, unit: lish.exec.Unit) RenderTarget.Error!void {
+        self.deferred_queue.append(self.allocator, unit) catch |err| switch (err) {
+            error.OutOfMemory => try self.render_target.reportError("out of memory"),
+        };
+    }
+
+    fn executeSideEffect(self: *Runner, unit: lish.exec.Unit) RenderTarget.Error!void {
         var env = lish.Env{
             .registry = self.registry,
             .allocator = self.eval_arena.allocator(),
         };
-        const frame = env.enterUnit(unit.unit_id, unit.site_count) catch {
-            self.render_target.reportError("out of memory");
-            return;
+        const frame = env.enterUnit(unit.unit_id, unit.site_count) catch |err| switch (err) {
+            error.OutOfMemory => return self.render_target.reportError("out of memory"),
         };
         defer env.exitUnit(frame);
         _ = unit.root.proc(&env, self.scope) catch |err| {
@@ -404,19 +411,21 @@ pub const Runner = struct {
                 error.RuntimeError => if (env.runtime_error) |re| re.message else "unknown error",
                 error.OutOfMemory => "out of memory",
             };
-            self.render_target.reportError(message);
+            try self.render_target.reportError(message);
         };
     }
 
-    fn evaluateToString(self: *Runner, unit: lish.exec.Unit) []const u8 {
+    fn evaluateToString(self: *Runner, unit: lish.exec.Unit) RenderTarget.Error![]const u8 {
         const eval_alloc = self.eval_arena.allocator();
         var env = lish.Env{
             .registry = self.registry,
             .allocator = eval_alloc,
         };
-        const frame = env.enterUnit(unit.unit_id, unit.site_count) catch {
-            self.render_target.reportError("out of memory");
-            return "";
+        const frame = env.enterUnit(unit.unit_id, unit.site_count) catch |err| switch (err) {
+            error.OutOfMemory => {
+                try self.render_target.reportError("out of memory");
+                return "";
+            },
         };
         defer env.exitUnit(frame);
         const result = unit.root.proc(&env, self.scope) catch |err| {
@@ -424,7 +433,7 @@ pub const Runner = struct {
                 error.RuntimeError => if (env.runtime_error) |re| re.message else "unknown error",
                 error.OutOfMemory => "out of memory",
             };
-            self.render_target.reportError(message);
+            try self.render_target.reportError(message);
             return "";
         };
         const value = result orelse return "";
@@ -537,25 +546,25 @@ const TestTarget = struct {
         .reportError = reportError,
     };
 
-    fn appendChar(ctx: *anyopaque, char: u8) void {
+    fn appendChar(ctx: *anyopaque, char: u8) RenderTarget.Error!void {
         const self: *TestTarget = @ptrCast(@alignCast(ctx));
-        self.buffer.append(self.allocator, char) catch {};
+        self.buffer.append(self.allocator, char) catch return error.WriteFailed;
     }
 
-    fn appendText(ctx: *anyopaque, text: []const u8) void {
+    fn appendText(ctx: *anyopaque, text: []const u8) RenderTarget.Error!void {
         const self: *TestTarget = @ptrCast(@alignCast(ctx));
-        self.buffer.appendSlice(self.allocator, text) catch {};
+        self.buffer.appendSlice(self.allocator, text) catch return error.WriteFailed;
     }
 
-    fn clear(ctx: *anyopaque) void {
+    fn clear(ctx: *anyopaque) RenderTarget.Error!void {
         const self: *TestTarget = @ptrCast(@alignCast(ctx));
         self.buffer.clearRetainingCapacity();
         self.clears += 1;
     }
 
-    fn reportError(ctx: *anyopaque, message: []const u8) void {
+    fn reportError(ctx: *anyopaque, message: []const u8) RenderTarget.Error!void {
         const self: *TestTarget = @ptrCast(@alignCast(ctx));
-        self.error_log.append(self.allocator, message) catch {};
+        self.error_log.append(self.allocator, message) catch return error.WriteFailed;
     }
 };
 
@@ -590,13 +599,13 @@ test "advance emits text character by character" {
 
     _ = runner.loadScene("main");
 
-    _ = runner.advance(1000.0);
+    _ = try runner.advance(1000.0);
     try std.testing.expectEqualStrings("h", target.output());
 
-    _ = runner.advance(1000.0);
+    _ = try runner.advance(1000.0);
     try std.testing.expectEqualStrings("he", target.output());
 
-    _ = runner.advance(1000.0);
+    _ = try runner.advance(1000.0);
     try std.testing.expectEqualStrings("hel", target.output());
 }
 
@@ -634,7 +643,7 @@ test "instant_string emits all at once" {
     defer runner.deinit();
 
     _ = runner.loadScene("main");
-    _ = runner.advance(1.0);
+    _ = try runner.advance(1.0);
 
     // Instant string appears even though timer hasn't budged enough for chars
     try std.testing.expectEqualStrings("hello", target.output());
@@ -657,7 +666,7 @@ test "char_string always typewriter even in instant_mode" {
     runner.instant_mode = true;
 
     // Only one char-worth of time — should emit 'h' only
-    _ = runner.advance(1000.0);
+    _ = try runner.advance(1000.0);
     try std.testing.expectEqualStrings("h", target.output());
     try std.testing.expectEqual(RunnerState.emitting, runner.getState());
 }
@@ -683,10 +692,10 @@ test "confirm advances to next section and clears" {
     _ = runner.loadScene("main");
 
     // Finish section 1
-    _ = runner.advance(1_000_000.0);
+    _ = try runner.advance(1_000_000.0);
     try std.testing.expectEqual(RunnerState.waiting, runner.getState());
 
-    runner.confirm();
+    try runner.confirm();
 
     // clear() should have been called; buffer reset
     try std.testing.expectEqual(@as(usize, 1), target.clears);
@@ -708,11 +717,11 @@ test "confirm with confirm_skips flushes remaining text" {
     _ = runner.loadScene("main");
 
     // Emit only 'h'
-    _ = runner.advance(1000.0);
+    _ = try runner.advance(1000.0);
     try std.testing.expectEqualStrings("h", target.output());
 
     // Confirm while still emitting — should flush rest
-    runner.confirm();
+    try runner.confirm();
     try std.testing.expectEqualStrings("hello", target.output());
     try std.testing.expectEqual(RunnerState.waiting, runner.getState());
 }
@@ -731,10 +740,10 @@ test "confirm without confirm_skips does not flush" {
 
     _ = runner.loadScene("main");
 
-    _ = runner.advance(1000.0);
+    _ = try runner.advance(1000.0);
     try std.testing.expectEqualStrings("h", target.output());
 
-    runner.confirm();
+    try runner.confirm();
     // Still emitting, nothing flushed
     try std.testing.expectEqualStrings("h", target.output());
     try std.testing.expectEqual(RunnerState.emitting, runner.getState());
@@ -753,10 +762,10 @@ test "last section confirm results in done" {
     defer runner.deinit();
 
     _ = runner.loadScene("main");
-    _ = runner.advance(1_000_000.0);
+    _ = try runner.advance(1_000_000.0);
     try std.testing.expectEqual(RunnerState.waiting, runner.getState());
 
-    runner.confirm();
+    try runner.confirm();
     try std.testing.expectEqual(RunnerState.done, runner.getState());
 }
 
@@ -794,12 +803,12 @@ test "lish_inline fires between preceding and following text" {
     _ = runner.loadScene("main");
 
     // 500ms: timer building, nothing emitted yet
-    _ = runner.advance(500.0);
+    _ = try runner.advance(500.0);
     try std.testing.expectEqualStrings("", target.output());
     try std.testing.expectEqual(@as(usize, 0), counter.count);
 
     // Another 500ms: 'A' emits, ping fires inline, 'B' loaded but not yet emitted
-    _ = runner.advance(500.0);
+    _ = try runner.advance(500.0);
     try std.testing.expectEqualStrings("A", target.output());
     try std.testing.expectEqual(@as(usize, 1), counter.count);
     try std.testing.expectEqual(RunnerState.emitting, runner.getState());
@@ -826,7 +835,7 @@ test "lish_inline at beat end fires when waiting state begins" {
     defer runner.deinit();
     _ = runner.loadScene("main");
 
-    _ = runner.advance(1_000_000.0);
+    _ = try runner.advance(1_000_000.0);
     try std.testing.expectEqual(@as(usize, 1), counter.count);
     try std.testing.expectEqual(RunnerState.waiting, runner.getState());
 }
@@ -852,13 +861,13 @@ test "lish_defer does not fire during advance, fires on confirm" {
     defer runner.deinit();
     _ = runner.loadScene("main");
 
-    _ = runner.advance(1_000_000.0);
+    _ = try runner.advance(1_000_000.0);
     try std.testing.expectEqualStrings("AB", target.output());
     try std.testing.expectEqual(RunnerState.waiting, runner.getState());
     // Deferred command has NOT fired yet
     try std.testing.expectEqual(@as(usize, 0), counter.count);
 
-    runner.confirm();
+    try runner.confirm();
     // Now it fires
     try std.testing.expectEqual(@as(usize, 1), counter.count);
 }
@@ -884,11 +893,11 @@ test "lish_defer fires in declaration order" {
     defer runner.deinit();
     _ = runner.loadScene("main");
 
-    _ = runner.advance(1_000_000.0);
+    _ = try runner.advance(1_000_000.0);
     try std.testing.expectEqual(RunnerState.waiting, runner.getState());
     try std.testing.expectEqual(@as(usize, 0), counter.count);
 
-    runner.confirm();
+    try runner.confirm();
     try std.testing.expectEqual(@as(usize, 2), counter.count);
 }
 
@@ -906,7 +915,7 @@ test "lish_inline runtime error is reported" {
     defer runner.deinit();
     _ = runner.loadScene("main");
 
-    _ = runner.advance(1_000_000.0);
+    _ = try runner.advance(1_000_000.0);
 
     try std.testing.expectEqual(@as(usize, 1), target.error_log.items.len);
 }
@@ -924,12 +933,12 @@ test "lish_defer runtime error is reported on confirm" {
     defer runner.deinit();
     _ = runner.loadScene("main");
 
-    _ = runner.advance(1_000_000.0);
+    _ = try runner.advance(1_000_000.0);
     // No errors yet — deferred has not fired
     try std.testing.expectEqual(@as(usize, 0), target.error_log.items.len);
     try std.testing.expectEqual(RunnerState.waiting, runner.getState());
 
-    runner.confirm();
+    try runner.confirm();
     try std.testing.expectEqual(@as(usize, 1), target.error_log.items.len);
 }
 
@@ -946,7 +955,7 @@ test "instant_lish runtime error is reported and output is empty" {
     defer runner.deinit();
     _ = runner.loadScene("main");
 
-    _ = runner.advance(1_000_000.0);
+    _ = try runner.advance(1_000_000.0);
 
     try std.testing.expectEqual(@as(usize, 1), target.error_log.items.len);
     try std.testing.expectEqualStrings("", target.output());
@@ -972,7 +981,7 @@ test "ffwd with no args toggles confirm_skips" {
     _ = runner.loadScene("main");
     try std.testing.expect(runner.config.confirm_skips);
 
-    _ = runner.advance(1_000_000.0);
+    _ = try runner.advance(1_000_000.0);
     try std.testing.expect(!runner.config.confirm_skips);
 }
 
@@ -991,7 +1000,7 @@ test "ffwd with $none disables confirm_skips" {
     try ops_mod.registerAll(&registry, &runner, std.testing.allocator);
 
     _ = runner.loadScene("main");
-    _ = runner.advance(1_000_000.0);
+    _ = try runner.advance(1_000_000.0);
     try std.testing.expect(!runner.config.confirm_skips);
 }
 
@@ -1009,7 +1018,7 @@ test "ffwd with truthy value enables confirm_skips" {
     try ops_mod.registerAll(&registry, &runner, std.testing.allocator);
 
     _ = runner.loadScene("main");
-    _ = runner.advance(1_000_000.0);
+    _ = try runner.advance(1_000_000.0);
     try std.testing.expect(runner.config.confirm_skips);
 }
 
@@ -1036,7 +1045,7 @@ test "loadScene resets confirm_skips to configured default" {
     try ops_mod.registerAll(&registry, &runner, std.testing.allocator);
 
     _ = runner.loadScene("main");
-    _ = runner.advance(1_000_000.0);
+    _ = try runner.advance(1_000_000.0);
     // ffwd $none ran — confirm_skips should now be false
     try std.testing.expect(!runner.config.confirm_skips);
 
@@ -1077,4 +1086,116 @@ test "valueToString handles deep nesting without native recursion" {
 
     const text = try valueToString(deep, alloc);
     try std.testing.expectEqualStrings("7", text);
+}
+
+const BrokenOutputTarget = struct {
+    reported: std.ArrayList([]const u8),
+    allocator: Allocator,
+
+    fn init(allocator: Allocator) BrokenOutputTarget {
+        return .{ .reported = .empty, .allocator = allocator };
+    }
+
+    fn deinit(self: *BrokenOutputTarget) void {
+        self.reported.deinit(self.allocator);
+    }
+
+    fn renderTarget(self: *BrokenOutputTarget) RenderTarget {
+        return .{ .context = self, .vtable = &vtable };
+    }
+
+    const vtable = RenderTarget.Vtable{
+        .appendChar = appendChar,
+        .appendText = appendText,
+        .clear = clear,
+        .reportError = reportError,
+    };
+
+    fn appendChar(_: *anyopaque, _: u8) RenderTarget.Error!void {
+        return error.WriteFailed;
+    }
+
+    fn appendText(_: *anyopaque, _: []const u8) RenderTarget.Error!void {
+        return error.WriteFailed;
+    }
+
+    fn clear(_: *anyopaque) RenderTarget.Error!void {
+        return error.WriteFailed;
+    }
+
+    fn reportError(context: *anyopaque, message: []const u8) RenderTarget.Error!void {
+        const self: *BrokenOutputTarget = @ptrCast(@alignCast(context));
+        self.reported.append(self.allocator, message) catch return error.WriteFailed;
+    }
+};
+
+test "a render that fails stops advance and confirm with WriteFailed" {
+    var programme = try parseAndCompile("::main\nHello.\n", std.testing.allocator);
+    defer programme.deinit();
+    var target = BrokenOutputTarget.init(std.testing.allocator);
+    defer target.deinit();
+    var registry = lish.Registry.init(std.testing.allocator);
+    defer registry.deinit(std.testing.allocator);
+    var runner = Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{}, std.testing.allocator);
+    defer runner.deinit();
+
+    try std.testing.expect(runner.loadScene("main"));
+    try std.testing.expectError(error.WriteFailed, runner.advance(1000));
+    try std.testing.expectError(error.WriteFailed, runner.confirm());
+}
+
+test "a deferred command that can't be queued is reported, not dropped" {
+    var programme = try parseAndCompile("::main\n%{ 1 }\n", std.testing.allocator);
+    defer programme.deinit();
+    var target = TestTarget.init(std.testing.allocator);
+    defer target.deinit();
+    var registry = lish.Registry.init(std.testing.allocator);
+    defer registry.deinit(std.testing.allocator);
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+    var runner = Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{}, failing.allocator());
+    defer runner.deinit();
+
+    try std.testing.expect(runner.loadScene("main"));
+    _ = try runner.advance(1000);
+    try std.testing.expectEqual(@as(usize, 1), target.error_log.items.len);
+    try std.testing.expectEqualStrings("out of memory", target.error_log.items[0]);
+}
+
+test "an op whose rendering fails stops its unit with a lish error naming the op" {
+    var programme = try parseAndCompile("::main\n{ skip }first\n", std.testing.allocator);
+    defer programme.deinit();
+    var target = BrokenOutputTarget.init(std.testing.allocator);
+    defer target.deinit();
+    var registry = lish.Registry.init(std.testing.allocator);
+    defer registry.deinit(std.testing.allocator);
+    var runner = Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{}, std.testing.allocator);
+    defer runner.deinit();
+    try ops_mod.registerAll(&registry, &runner, std.testing.allocator);
+
+    try std.testing.expect(runner.loadScene("main"));
+    _ = try runner.advance(1000);
+    try std.testing.expectEqual(@as(usize, 1), target.reported.items.len);
+    try std.testing.expectEqualStrings("'skip' couldn't write its output", target.reported.items[0]);
+}
+
+test "continue and clear whose rendering fails stop their unit with a lish error naming the op" {
+    const cases = [_]struct { source: []const u8, expected: []const u8 }{
+        .{ .source = "::main\n{ continue }first\n", .expected = "'continue' couldn't write its output" },
+        .{ .source = "::main\n{ clear }first\n", .expected = "'clear' couldn't write its output" },
+    };
+    for (cases) |case| {
+        var programme = try parseAndCompile(case.source, std.testing.allocator);
+        defer programme.deinit();
+        var target = BrokenOutputTarget.init(std.testing.allocator);
+        defer target.deinit();
+        var registry = lish.Registry.init(std.testing.allocator);
+        defer registry.deinit(std.testing.allocator);
+        var runner = Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{}, std.testing.allocator);
+        defer runner.deinit();
+        try ops_mod.registerAll(&registry, &runner, std.testing.allocator);
+
+        try std.testing.expect(runner.loadScene("main"));
+        _ = runner.advance(1000) catch |err| try std.testing.expectEqual(error.WriteFailed, err);
+        try std.testing.expectEqualStrings(case.expected, target.reported.items[0]);
+    }
 }
