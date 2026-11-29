@@ -47,6 +47,7 @@ pub const FolioSession = struct {
         };
 
         try lish.builtins.registerAll(&self.registry, allocator);
+        try lish.stdlib.register(&self.registry, allocator);
 
         for (config.fragments) |fragment| {
             try fragment(&self.registry, allocator);
