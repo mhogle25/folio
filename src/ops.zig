@@ -218,7 +218,7 @@ test "registerMetadataInto exposes exactly folio's ops" {
 
     // And no extras: exactly these folio-category ops, nothing stray.
     var folio_count: usize = 0;
-    var it = registry.operations.iterator();
+    var it = registry.operationIterator();
     while (it.next()) |entry| {
         if (entry.value_ptr.category) |category| {
             if (std.mem.eql(u8, category, "folio")) folio_count += 1;
