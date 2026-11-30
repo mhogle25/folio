@@ -28,8 +28,6 @@ pub fn tokenizeReporting(source: []const u8, allocator: std.mem.Allocator, error
 const Lexer = struct {
     source: []const u8,
     pos: usize,
-    line: u32,
-    col: u32,
     at_line_start: bool,
     /// Byte offset of the token being scanned, so a lex error can report where.
     error_offset: usize = 0,
@@ -38,8 +36,6 @@ const Lexer = struct {
         return .{
             .source = source,
             .pos = 0,
-            .line = 1,
-            .col = 1,
             .at_line_start = true,
         };
     }
@@ -60,36 +56,31 @@ const Lexer = struct {
             if (self.at_line_start) self.skipSpaces();
 
             if (self.pos >= self.source.len) {
-                return Token{ .token_type = .eof, .value = "", .line = self.line, .column = self.col };
+                return Token{ .token_type = .eof, .value = "", .start = self.pos };
             }
 
-            const line = self.line;
-            const col = self.col;
+            const start = self.pos;
             const ch = self.source[self.pos];
-            self.error_offset = self.pos; // token start, for lex-error reporting
+            self.error_offset = start;
 
             if (self.at_line_start) {
                 // // comment: consume the line (including its newline) and retry.
                 if (ch == tok.COMMENT[0] and self.peekAt(1) == tok.COMMENT[1]) {
                     self.pos += tok.COMMENT.len;
-                    self.col += tok.COMMENT.len;
                     self.skipToNewline();
                     if (self.pos < self.source.len and self.source[self.pos] == tok.NEWLINE) {
                         self.pos += 1;
-                        self.line += 1;
-                        self.col = 1;
                     }
                     self.at_line_start = true;
                     continue;
                 }
                 if (ch == tok.SCENE_SIGIL and self.peekAt(1) == tok.SCENE_SIGIL) {
-                    return self.scanSceneDecl(line, col);
+                    return self.scanSceneDecl();
                 }
                 if (ch == tok.BEAT_SIGIL and self.peekAt(1) == tok.BEAT_SIGIL) {
                     self.pos += 2;
-                    self.col += 2;
                     self.skipToNewline();
-                    return Token{ .token_type = .beat_break, .value = "", .line = line, .column = col };
+                    return Token{ .token_type = .beat_break, .value = "", .start = start };
                 }
             }
 
@@ -97,39 +88,33 @@ const Lexer = struct {
 
             if (ch == tok.NEWLINE) {
                 self.pos += 1;
-                self.line += 1;
-                self.col = 1;
                 self.at_line_start = true;
-                return Token{ .token_type = .text, .value = "\n", .line = line, .column = col };
+                return Token{ .token_type = .text, .value = "\n", .start = start };
             }
 
             if (ch == tok.BLOCK_OPEN) {
                 self.pos += 1;
-                self.col += 1;
                 const content = try self.scanBraceContent();
-                return Token{ .token_type = .lish_inline, .value = content, .line = line, .column = col };
+                return Token{ .token_type = .lish_inline, .value = content, .start = start };
             }
 
             if (ch == tok.DEFER_SIGIL and self.peekAt(1) == tok.BLOCK_OPEN) {
                 self.pos += 2;
-                self.col += 2;
                 const content = try self.scanBraceContent();
-                return Token{ .token_type = .lish_defer, .value = content, .line = line, .column = col };
+                return Token{ .token_type = .lish_defer, .value = content, .start = start };
             }
 
             if (ch == tok.INSTANT_SIGIL) {
                 if (self.peekAt(1) == tok.QUOTE_DOUBLE or self.peekAt(1) == tok.QUOTE_SINGLE) {
                     const quote = self.source[self.pos + 1];
                     self.pos += 2;
-                    self.col += 2;
                     const content = try self.scanQuotedString(quote);
-                    return Token{ .token_type = .instant_string, .value = content, .line = line, .column = col };
+                    return Token{ .token_type = .instant_string, .value = content, .start = start };
                 }
                 if (self.peekAt(1) == tok.BLOCK_OPEN) {
                     self.pos += 2;
-                    self.col += 2;
                     const content = try self.scanBraceContent();
-                    return Token{ .token_type = .instant_lish, .value = content, .line = line, .column = col };
+                    return Token{ .token_type = .instant_lish, .value = content, .start = start };
                 }
             }
 
@@ -137,25 +122,23 @@ const Lexer = struct {
                 if (self.peekAt(1) == tok.QUOTE_DOUBLE or self.peekAt(1) == tok.QUOTE_SINGLE) {
                     const quote = self.source[self.pos + 1];
                     self.pos += 2;
-                    self.col += 2;
                     const content = try self.scanQuotedString(quote);
-                    return Token{ .token_type = .char_string, .value = content, .line = line, .column = col };
+                    return Token{ .token_type = .char_string, .value = content, .start = start };
                 }
                 if (self.peekAt(1) == tok.BLOCK_OPEN) {
                     self.pos += 2;
-                    self.col += 2;
                     const content = try self.scanBraceContent();
-                    return Token{ .token_type = .char_lish, .value = content, .line = line, .column = col };
+                    return Token{ .token_type = .char_lish, .value = content, .start = start };
                 }
             }
 
-            return self.scanPlainText(line, col);
+            return self.scanPlainText();
         } // while (true)
     }
 
-    fn scanSceneDecl(self: *Lexer, line: u32, col: u32) LexError!Token {
+    fn scanSceneDecl(self: *Lexer) LexError!Token {
+        const start = self.pos;
         self.pos += 2;
-        self.col += 2;
         self.skipSpaces();
         const name_start = self.pos;
         while (self.pos < self.source.len and self.source[self.pos] != tok.NEWLINE) {
@@ -165,14 +148,12 @@ const Lexer = struct {
         if (name.len == 0) return error.EmptySceneName;
         if (self.pos < self.source.len and self.source[self.pos] == tok.NEWLINE) {
             self.pos += 1;
-            self.line += 1;
-            self.col = 1;
             self.at_line_start = true;
         }
-        return Token{ .token_type = .scene_decl, .value = name, .line = line, .column = col };
+        return Token{ .token_type = .scene_decl, .value = name, .start = start };
     }
 
-    fn scanPlainText(self: *Lexer, line: u32, col: u32) Token {
+    fn scanPlainText(self: *Lexer) Token {
         const start = self.pos;
         while (self.pos < self.source.len) {
             switch (self.source[self.pos]) {
@@ -187,9 +168,8 @@ const Lexer = struct {
                 else => {},
             }
             self.pos += 1;
-            self.col += 1;
         }
-        return Token{ .token_type = .text, .value = self.source[start..self.pos], .line = line, .column = col };
+        return Token{ .token_type = .text, .value = self.source[start..self.pos], .start = start };
     }
 
     // Scans a lish expression embedded in a folio sigil region (`{...}`,
@@ -200,22 +180,11 @@ const Lexer = struct {
     // folio no longer mirrors lish's string/comment rules — when lish gains a
     // new lexical form, the shared function learns it once and every embedder
     // follows. lish's scanner corpus pins that function to lish's lexer.
-    // folio's only remaining job here is keeping its own line/col in sync across
-    // the consumed span.
     fn scanBraceContent(self: *Lexer) LexError![]const u8 {
         const rest = self.source[self.pos..];
         const boundary = lish.findExpressionBoundary(rest, tok.BLOCK_OPEN, tok.BLOCK_CLOSE) orelse
             return error.UnclosedBrace;
 
-        const consumed = rest[0 .. boundary + 1]; // content + the closing brace
-        for (consumed) |ch| {
-            if (ch == tok.NEWLINE) {
-                self.line += 1;
-                self.col = 1;
-            } else {
-                self.col += 1;
-            }
-        }
         self.pos += boundary + 1;
 
         return std.mem.trim(u8, rest[0..boundary], " \t\r\n");
@@ -248,7 +217,6 @@ const Lexer = struct {
             const ch = self.source[self.pos];
             if (ch != ' ' and ch != '\t' and ch != '\r') break;
             self.pos += 1;
-            self.col += 1;
         }
     }
 
@@ -517,13 +485,30 @@ test "multiple scenes" {
     try std.testing.expectEqualStrings("shop", tokens[3].value);
 }
 
-test "line and column tracking" {
-    const tokens = try tokenize("::main\nhello", std.testing.allocator);
+test "each token starts at its first byte, after a sigil string and non-ASCII text too" {
+    const source = "::main\nhello #\"hi\" { say 1 }\n\u{e9}t\u{e9} \u{1f600} \u{4e2d}{ say 2 }\n;;\n";
+    const tokens = try tokenize(source, std.testing.allocator);
     defer std.testing.allocator.free(tokens);
-    try std.testing.expectEqual(@as(u32, 1), tokens[0].line);
-    try std.testing.expectEqual(@as(u32, 1), tokens[0].column);
-    try std.testing.expectEqual(@as(u32, 2), tokens[1].line);
-    try std.testing.expectEqual(@as(u32, 1), tokens[1].column);
+
+    const expected = [_]struct { token_type: TokenType, at: []const u8 }{
+        .{ .token_type = .scene_decl, .at = "::main" },
+        .{ .token_type = .text, .at = "hello " },
+        .{ .token_type = .instant_string, .at = "#\"hi\"" },
+        .{ .token_type = .text, .at = " {" },
+        .{ .token_type = .lish_inline, .at = "{ say 1 }" },
+        .{ .token_type = .text, .at = "\n" },
+        .{ .token_type = .text, .at = "\u{e9}t\u{e9} \u{1f600} \u{4e2d}{" },
+        .{ .token_type = .lish_inline, .at = "{ say 2 }" },
+        .{ .token_type = .text, .at = "\n;;" },
+        .{ .token_type = .beat_break, .at = ";;" },
+        .{ .token_type = .text, .at = "\n" },
+    };
+    try std.testing.expectEqual(expected.len + 1, tokens.len);
+    for (expected, tokens[0..expected.len]) |want, token| {
+        try std.testing.expectEqual(want.token_type, token.token_type);
+        try std.testing.expect(std.mem.startsWith(u8, source[token.start..], want.at));
+    }
+    try std.testing.expectEqual(source.len, tokens[expected.len].start);
 }
 
 test "full script" {

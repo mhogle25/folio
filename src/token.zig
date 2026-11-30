@@ -14,8 +14,8 @@ pub const TokenType = enum {
 pub const Token = struct {
     token_type: TokenType,
     value: []const u8,
-    line: u32,
-    column: u32,
+    /// Byte offset of the token's first byte (its sigil, quote, brace or text) in the source.
+    start: usize,
 };
 
 pub const SCENE_SIGIL = ':';
