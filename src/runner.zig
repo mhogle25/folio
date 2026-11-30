@@ -513,10 +513,9 @@ fn listToText(items: []const ?lish.Value, allocator: Allocator) Allocator.Error!
 
         // Appending may grow the stack and move `frame`; it is not read again
         // this iteration.
-        if (item == .list) {
-            try stack.append(allocator, .{ .items = item.list });
-        } else {
-            try buf.appendSlice(allocator, try valueToString(item, allocator));
+        switch (item) {
+            .list => |nested| try stack.append(allocator, .{ .items = nested }),
+            else => try buf.appendSlice(allocator, try valueToString(item, allocator)),
         }
     }
 

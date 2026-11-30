@@ -103,7 +103,10 @@ fn closeBeatNodes(allocator: std.mem.Allocator, nodes: *std.ArrayList(Node)) !Be
 }
 
 fn isNewlineText(n: Node) bool {
-    return n == .text and n.text.len == 1 and n.text[0] == tok.NEWLINE;
+    return switch (n) {
+        .text => |text| text.len == 1 and text[0] == tok.NEWLINE,
+        else => false,
+    };
 }
 
 fn finishScene(
