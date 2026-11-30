@@ -1,4 +1,5 @@
 const std = @import("std");
+const lish = @import("lish");
 const folio = @import("folio");
 const terminal_mod = @import("terminal.zig");
 
@@ -73,7 +74,7 @@ fn play(init: std.process.Init, stdout: *std.Io.Writer, stderr: *std.Io.Writer) 
         .ok => |compiled| compiled,
         .err => |*errors| {
             defer errors.deinit();
-            try terminal_mod.printCompileErrors(errors, stderr);
+            try errors.write(stderr, request.script_path, lish.diagnostics.useColor(io, init.minimal.environ, std.Io.File.stderr()));
             try stderr.flush();
             return FAILURE_EXIT_CODE;
         },

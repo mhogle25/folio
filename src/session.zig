@@ -109,7 +109,7 @@ const FailingTarget = struct {
         .reportError = reportError,
     };
 
-    fn appendChar(_: *anyopaque, _: u8) RenderTarget.Error!void {
+    fn appendChar(_: *anyopaque, _: []const u8) RenderTarget.Error!void {
         return error.WriteFailed;
     }
 
@@ -121,17 +121,13 @@ const FailingTarget = struct {
         return error.WriteFailed;
     }
 
-    fn reportError(_: *anyopaque, _: []const u8) RenderTarget.Error!void {
+    fn reportError(_: *anyopaque, _: []const u8, _: ?runner_mod.Location) RenderTarget.Error!void {
         return error.WriteFailed;
     }
 };
 
 test "the session passes a failed render up from advance and confirm" {
-    const tokens = try lexer.tokenize("::main\nHello.\n", std.testing.allocator);
-    defer std.testing.allocator.free(tokens);
-    var script = try parser.parse(tokens, std.testing.allocator);
-    defer script.deinit();
-    var compiled = try prog_mod.compile(&script, std.testing.allocator);
+    var compiled = try prog_mod.compileSource("::main\nHello.\n", std.testing.allocator);
     defer switch (compiled) {
         .ok => |*programme| programme.deinit(),
         .err => |*errors| errors.deinit(),

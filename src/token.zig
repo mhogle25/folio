@@ -13,6 +13,7 @@ pub const TokenType = enum {
 
 pub const Token = struct {
     token_type: TokenType,
+    /// Always a slice of the source, so `lexer.offsetOf` finds where it sits.
     value: []const u8,
     /// Byte offset of the token's first byte (its sigil, quote, brace or text) in the source.
     start: usize,

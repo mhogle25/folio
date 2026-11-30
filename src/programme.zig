@@ -1,18 +1,28 @@
 const std = @import("std");
 const lish = @import("lish");
 const node_mod = @import("node.zig");
+const lexer = @import("lexer.zig");
+const parser = @import("parser.zig");
 
+const Allocator = std.mem.Allocator;
 const Script = node_mod.Script;
 const Node = node_mod.Node;
+
+/// A compiled `{ }` block, and where its lish text starts in the .folio source, so a mistake it makes
+/// while playing can be placed.
+pub const ProgrammeBlock = struct {
+    unit: lish.exec.Unit,
+    start: usize,
+};
 
 pub const ProgrammeNode = union(enum) {
     text: []const u8,
     char_string: []const u8,
     instant_string: []const u8,
-    lish_inline: lish.exec.Unit,
-    lish_defer: lish.exec.Unit,
-    instant_lish: lish.exec.Unit,
-    char_lish: lish.exec.Unit,
+    lish_inline: ProgrammeBlock,
+    lish_defer: ProgrammeBlock,
+    instant_lish: ProgrammeBlock,
+    char_lish: ProgrammeBlock,
 };
 
 pub const ProgrammeBeat = []const ProgrammeNode;
@@ -20,6 +30,8 @@ pub const ProgrammeScene = []const ProgrammeBeat;
 
 pub const Programme = struct {
     arena: std.heap.ArenaAllocator,
+    /// The programme's own copy of the .folio text, which its blocks' `start`s point into.
+    source: []const u8,
     scenes: std.StringHashMapUnmanaged(ProgrammeScene),
 
     pub fn getScene(self: *const Programme, name: []const u8) ?ProgrammeScene {
@@ -31,78 +43,213 @@ pub const Programme = struct {
     }
 };
 
-pub const ScriptError = struct {
+/// A byte range in the .folio source.
+pub const Span = struct {
+    start: usize,
+    end: usize,
+};
+
+pub const CompileError = struct {
     message: []const u8,
+    /// null for a mistake with no one place, like a missing `::main`.
+    span: ?Span,
 };
 
-pub const NodeError = struct {
-    scene: []const u8,
-    beat_index: usize,
-    node_index: usize,
-    errors: []const ScriptError,
-};
-
+/// Every mistake found before a script plays, with its own copy of the source to print them against.
 pub const CompileErrors = struct {
     arena: std.heap.ArenaAllocator,
-    items: []const NodeError,
+    source: []const u8,
+    list: std.ArrayList(CompileError),
+
+    pub fn init(allocator: Allocator, source: []const u8) Allocator.Error!CompileErrors {
+        var arena = std.heap.ArenaAllocator.init(allocator);
+        errdefer arena.deinit();
+        const copy = try arena.allocator().dupe(u8, source);
+        return .{ .arena = arena, .source = copy, .list = .empty };
+    }
 
     pub fn deinit(self: *CompileErrors) void {
         self.arena.deinit();
     }
+
+    pub fn add(self: *CompileErrors, span: ?Span, message: []const u8) Allocator.Error!void {
+        const memory = self.arena.allocator();
+        try self.list.append(memory, .{ .message = try memory.dupe(u8, message), .span = span });
+    }
+
+    pub fn addFormatted(self: *CompileErrors, span: ?Span, comptime format: []const u8, arguments: anytype) Allocator.Error!void {
+        const memory = self.arena.allocator();
+        try self.list.append(memory, .{ .message = try std.fmt.allocPrint(memory, format, arguments), .span = span });
+    }
+
+    pub fn items(self: *const CompileErrors) []const CompileError {
+        return self.list.items;
+    }
+
+    /// In source order, with mistakes that have no place last.
+    pub fn sort(self: *CompileErrors) void {
+        std.mem.sort(CompileError, self.list.items, {}, startsBefore);
+    }
+
+    pub fn write(self: *const CompileErrors, writer: *std.Io.Writer, name: []const u8, color: bool) std.Io.Writer.Error!void {
+        for (self.list.items) |problem| try writeCompileError(writer, name, self.source, problem, color);
+    }
 };
+
+fn startsBefore(_: void, left: CompileError, right: CompileError) bool {
+    const left_span = left.span orelse return false;
+    const right_span = right.span orelse return true;
+    return left_span.start < right_span.start;
+}
+
+pub fn writeCompileError(writer: *std.Io.Writer, name: []const u8, source: []const u8, problem: CompileError, color: bool) std.Io.Writer.Error!void {
+    try lish.diagnostics.writeReport(writer, .{
+        .name = name,
+        .source = source,
+        .span = if (problem.span) |span| reportSpan(span) else null,
+        .message = problem.message,
+    }, color);
+}
+
+fn reportSpan(span: Span) ?lish.exec.Position {
+    // lish's report positions are u32; a place past that is reported without its line.
+    return .{
+        .start = std.math.cast(u32, span.start) orelse return null,
+        .end = std.math.cast(u32, span.end) orelse return null,
+    };
+}
 
 pub const CompileResult = union(enum) {
     ok: Programme,
     err: CompileErrors,
 };
 
-/// Compile a Script into an executable Programme by validating all embedded
-/// lish expressions. Returns a Programme on success or CompileErrors on failure.
-///
-/// All strings in the returned Programme are independent copies — the Script
-/// may be deinited after compile returns. CompileErrors are also fully
-/// self-contained and may be used after the Script is deinited.
-pub fn compile(script: *const Script, allocator: std.mem.Allocator) !CompileResult {
+/// Lex, parse and compile `source`. Every mistake in the script is a `CompileErrors` entry; the returned
+/// error is only ever out-of-memory.
+pub fn compileSource(source: []const u8, allocator: Allocator) Allocator.Error!CompileResult {
+    var errors = try CompileErrors.init(allocator, source);
+    errdefer errors.deinit();
+
+    var lex_error_offset: usize = 0;
+    const tokens = lexer.tokenizeReporting(source, allocator, &lex_error_offset) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => |problem| {
+            try errors.add(.{ .start = lex_error_offset, .end = lex_error_offset + 1 }, lexer.lexErrorMessage(problem));
+            return .{ .err = errors };
+        },
+    };
+    defer allocator.free(tokens);
+
+    var script = try parser.parse(source, tokens, allocator, &errors);
+    defer script.deinit();
+    var compiled = try compile(&script, allocator, &errors);
+    if (errors.items().len == 0) {
+        errors.deinit();
+        return .{ .ok = compiled };
+    }
+
+    compiled.deinit();
+    errors.sort();
+    return .{ .err = errors };
+}
+
+/// Compile a parsed Script, adding each bad escape and each mistake in a block's lish to `errors`. The
+/// Programme holds its own copies of everything, so the Script and its source may go once this returns.
+pub fn compile(script: *const Script, allocator: Allocator, errors: *CompileErrors) Allocator.Error!Programme {
     var arena = std.heap.ArenaAllocator.init(allocator);
     errdefer arena.deinit();
-    const alloc = arena.allocator();
+    const memory = arena.allocator();
+    var syntax_trees = std.heap.ArenaAllocator.init(allocator);
+    defer syntax_trees.deinit();
 
-    var node_errors: std.ArrayList(NodeError) = .empty;
-    var scenes: std.StringHashMapUnmanaged(ProgrammeScene) = .{};
+    const compiler: Compiler = .{
+        .memory = memory,
+        .syntax_trees = syntax_trees.allocator(),
+        .script_source = script.source,
+        .errors = errors,
+    };
 
-    var scene_iter = script.scenes.iterator();
-    while (scene_iter.next()) |entry| {
-        const scene_name = try alloc.dupe(u8, entry.key_ptr.*);
-        const source_scene = entry.value_ptr.*;
-
-        var prog_beats: std.ArrayList(ProgrammeBeat) = .empty;
-
-        for (source_scene, 0..) |source_beat, beat_idx| {
-            var prog_nodes: std.ArrayList(ProgrammeNode) = .empty;
-
-            for (source_beat, 0..) |source_node, node_idx| {
-                if (try compileNode(alloc, source_node, scene_name, beat_idx, node_idx, &node_errors)) |prog_node| {
-                    try prog_nodes.append(alloc, prog_node);
-                }
+    var scenes: std.StringHashMapUnmanaged(ProgrammeScene) = .empty;
+    var scene_iterator = script.scenes.iterator();
+    while (scene_iterator.next()) |entry| {
+        var beats: std.ArrayList(ProgrammeBeat) = .empty;
+        for (entry.value_ptr.*) |source_beat| {
+            var nodes: std.ArrayList(ProgrammeNode) = .empty;
+            for (source_beat) |source_node| {
+                if (try compiler.node(source_node)) |compiled| try nodes.append(memory, compiled);
             }
-
-            try prog_beats.append(alloc, try prog_nodes.toOwnedSlice(alloc));
+            try beats.append(memory, try nodes.toOwnedSlice(memory));
         }
-
-        try scenes.put(alloc, scene_name, try prog_beats.toOwnedSlice(alloc));
+        try scenes.put(memory, try memory.dupe(u8, entry.key_ptr.*), try beats.toOwnedSlice(memory));
     }
 
-    if (node_errors.items.len > 0) {
-        return .{ .err = .{
-            .arena = arena,
-            .items = node_errors.items,
-        } };
+    for (script.unplayable) |beat| {
+        for (beat) |source_node| _ = try compiler.node(source_node);
     }
 
-    return .{ .ok = .{
-        .arena = arena,
-        .scenes = scenes,
-    } };
+    return .{ .arena = arena, .source = try memory.dupe(u8, script.source), .scenes = scenes };
+}
+
+const Compiler = struct {
+    memory: Allocator,
+    syntax_trees: Allocator,
+    /// The Script's text, which its nodes slice.
+    script_source: []const u8,
+    errors: *CompileErrors,
+
+    fn node(self: Compiler, source_node: Node) Allocator.Error!?ProgrammeNode {
+        return switch (source_node) {
+            .text => |text| .{ .text = try self.memory.dupe(u8, text) },
+            .char_string => |raw| .{ .char_string = (try self.string(raw)) orelse return null },
+            .instant_string => |raw| .{ .instant_string = (try self.string(raw)) orelse return null },
+            .lish_inline => |text| .{ .lish_inline = (try self.block(text)) orelse return null },
+            .lish_defer => |text| .{ .lish_defer = (try self.block(text)) orelse return null },
+            .instant_lish => |text| .{ .instant_lish = (try self.block(text)) orelse return null },
+            .char_lish => |text| .{ .char_lish = (try self.block(text)) orelse return null },
+        };
+    }
+
+    fn string(self: Compiler, raw: []const u8) Allocator.Error!?[]const u8 {
+        if (std.mem.findScalar(u8, raw, '\\') == null) return try self.memory.dupe(u8, raw);
+
+        const raw_start = lexer.offsetOf(self.script_source, raw);
+        var resolved = try std.ArrayList(u8).initCapacity(self.memory, raw.len);
+        var found_unknown = false;
+        var i: usize = 0;
+        while (i < raw.len) {
+            if (raw[i] == '\\' and i + 1 < raw.len) {
+                if (escapeChar(raw[i + 1])) |character| {
+                    try resolved.append(self.memory, character);
+                } else {
+                    try self.errors.addFormatted(.{ .start = raw_start + i, .end = raw_start + i + 2 }, "unknown escape sequence: \\{c}", .{raw[i + 1]});
+                    found_unknown = true;
+                }
+                i += 2;
+            } else {
+                try resolved.append(self.memory, raw[i]);
+                i += 1;
+            }
+        }
+        if (found_unknown) return null;
+        return try resolved.toOwnedSlice(self.memory);
+    }
+
+    fn block(self: Compiler, text: []const u8) Allocator.Error!?ProgrammeBlock {
+        const start = lexer.offsetOf(self.script_source, text);
+        const root = try lish.parser.parse(self.syntax_trees, text);
+        switch (try lish.validation.validate(self.memory, root)) {
+            .ok => |unit| return .{ .unit = unit, .start = start },
+            .err => |problems| {
+                for (problems) |problem| try self.errors.add(placeIn(start, text.len, problem), problem.message);
+                return null;
+            },
+        }
+    }
+};
+
+fn placeIn(block_start: usize, block_length: usize, problem: lish.validation.ValidationError) Span {
+    const problem_start = problem.start orelse return .{ .start = block_start, .end = block_start + block_length };
+    return .{ .start = block_start + problem_start, .end = block_start + (problem.end orelse problem_start) };
 }
 
 fn escapeChar(symbol: u8) ?u8 {
@@ -123,136 +270,8 @@ fn escapeChar(symbol: u8) ?u8 {
     };
 }
 
-/// Process backslash escape sequences in a quoted folio string. Appends a
-/// ScriptError for each unrecognised escape sequence and returns null if any
-/// were found. Returns the processed string on success.
-fn processEscapes(
-    alloc: std.mem.Allocator,
-    raw: []const u8,
-    script_errors: *std.ArrayList(ScriptError),
-) !?[]const u8 {
-    if (std.mem.findScalar(u8, raw, '\\') == null) return try alloc.dupe(u8, raw);
-    var buf = try std.ArrayList(u8).initCapacity(alloc, raw.len);
-    var found_invalid = false;
-    var i: usize = 0;
-    while (i < raw.len) {
-        if (raw[i] == '\\' and i + 1 < raw.len) {
-            if (escapeChar(raw[i + 1])) |resolved| {
-                try buf.append(alloc, resolved);
-            } else {
-                const msg = try alloc.print("unknown escape sequence: \\{c}", .{raw[i + 1]});
-                try script_errors.append(alloc, .{ .message = msg });
-                found_invalid = true;
-            }
-            i += 2;
-        } else {
-            try buf.append(alloc, raw[i]);
-            i += 1;
-        }
-    }
-    if (found_invalid) return null;
-    return @as([]const u8, try buf.toOwnedSlice(alloc));
-}
-
-fn compileStringNode(
-    alloc: std.mem.Allocator,
-    raw: []const u8,
-    scene_name: []const u8,
-    beat_index: usize,
-    node_index: usize,
-    node_errors: *std.ArrayList(NodeError),
-) !?[]const u8 {
-    var script_errors: std.ArrayList(ScriptError) = .empty;
-    const result = try processEscapes(alloc, raw, &script_errors);
-    if (script_errors.items.len > 0) {
-        try node_errors.append(alloc, .{
-            .scene = scene_name,
-            .beat_index = beat_index,
-            .node_index = node_index,
-            .errors = try script_errors.toOwnedSlice(alloc),
-        });
-        return null;
-    }
-    return result;
-}
-
-fn compileNode(
-    alloc: std.mem.Allocator,
-    source_node: Node,
-    scene_name: []const u8,
-    beat_index: usize,
-    node_index: usize,
-    node_errors: *std.ArrayList(NodeError),
-) !?ProgrammeNode {
-    return switch (source_node) {
-        .text => |str| .{ .text = try alloc.dupe(u8, str) },
-        .char_string => |str| blk: {
-            const processed = try compileStringNode(alloc, str, scene_name, beat_index, node_index, node_errors) orelse break :blk null;
-            break :blk .{ .char_string = processed };
-        },
-        .instant_string => |str| blk: {
-            const processed = try compileStringNode(alloc, str, scene_name, beat_index, node_index, node_errors) orelse break :blk null;
-            break :blk .{ .instant_string = processed };
-        },
-        .lish_inline => |ast_node| blk: {
-            const expr = try validateLishNode(alloc, ast_node, scene_name, beat_index, node_index, node_errors) orelse break :blk null;
-            break :blk .{ .lish_inline = expr };
-        },
-        .lish_defer => |ast_node| blk: {
-            const expr = try validateLishNode(alloc, ast_node, scene_name, beat_index, node_index, node_errors) orelse break :blk null;
-            break :blk .{ .lish_defer = expr };
-        },
-        .instant_lish => |ast_node| blk: {
-            const expr = try validateLishNode(alloc, ast_node, scene_name, beat_index, node_index, node_errors) orelse break :blk null;
-            break :blk .{ .instant_lish = expr };
-        },
-        .char_lish => |ast_node| blk: {
-            const expr = try validateLishNode(alloc, ast_node, scene_name, beat_index, node_index, node_errors) orelse break :blk null;
-            break :blk .{ .char_lish = expr };
-        },
-    };
-}
-
-fn validateLishNode(
-    alloc: std.mem.Allocator,
-    ast_node: *lish.AstNode,
-    scene_name: []const u8,
-    beat_index: usize,
-    node_index: usize,
-    node_errors: *std.ArrayList(NodeError),
-) !?lish.exec.Unit {
-    const result = try lish.validation.validate(alloc, ast_node);
-    switch (result) {
-        .ok => |unit| return unit,
-        .err => |validation_errors| {
-            const script_errors = try alloc.alloc(ScriptError, validation_errors.len);
-            for (validation_errors, 0..) |verr, i| {
-                script_errors[i] = .{ .message = try alloc.dupe(u8, verr.message) };
-            }
-            try node_errors.append(alloc, .{
-                .scene = scene_name,
-                .beat_index = beat_index,
-                .node_index = node_index,
-                .errors = script_errors,
-            });
-            return null;
-        },
-    }
-}
-
-const lexer = @import("lexer.zig");
-const parser = @import("parser.zig");
-
-fn parseSource(source: []const u8, allocator: std.mem.Allocator) !Script {
-    const tokens = try lexer.tokenize(source, allocator);
-    defer allocator.free(tokens);
-    return parser.parse(tokens, allocator);
-}
-
 test "compile plain text" {
-    var script = try parseSource("::main\nHello.", std.testing.allocator);
-    defer script.deinit();
-    var result = try compile(&script, std.testing.allocator);
+    var result = try compileSource("::main\nHello.", std.testing.allocator);
     switch (result) {
         .ok => |*prog| {
             defer prog.deinit();
@@ -268,9 +287,7 @@ test "compile plain text" {
 }
 
 test "compile instant string" {
-    var script = try parseSource("::main\n#\"hello\"", std.testing.allocator);
-    defer script.deinit();
-    var result = try compile(&script, std.testing.allocator);
+    var result = try compileSource("::main\n#\"hello\"", std.testing.allocator);
     switch (result) {
         .ok => |*prog| {
             defer prog.deinit();
@@ -285,9 +302,7 @@ test "compile instant string" {
 }
 
 test "compile valid lish expression" {
-    var script = try parseSource("::main\n{ say \"hello\" }", std.testing.allocator);
-    defer script.deinit();
-    var result = try compile(&script, std.testing.allocator);
+    var result = try compileSource("::main\n{ say \"hello\" }", std.testing.allocator);
     switch (result) {
         .ok => |*prog| {
             defer prog.deinit();
@@ -302,9 +317,7 @@ test "compile valid lish expression" {
 }
 
 test "invalid lish expression produces compile error" {
-    var script = try parseSource("::main\n{}", std.testing.allocator);
-    defer script.deinit();
-    var result = try compile(&script, std.testing.allocator);
+    var result = try compileSource("::main\n{}", std.testing.allocator);
     switch (result) {
         .ok => |*prog| {
             prog.deinit();
@@ -312,18 +325,14 @@ test "invalid lish expression produces compile error" {
         },
         .err => |*errors| {
             defer errors.deinit();
-            try std.testing.expectEqual(@as(usize, 1), errors.items.len);
-            try std.testing.expectEqualStrings("main", errors.items[0].scene);
-            try std.testing.expectEqual(@as(usize, 0), errors.items[0].beat_index);
-            try std.testing.expectEqual(@as(usize, 0), errors.items[0].node_index);
+            try std.testing.expectEqual(@as(usize, 1), errors.items().len);
+            try std.testing.expectEqual(@as(?Span, .{ .start = 8, .end = 8 }), errors.items()[0].span);
         },
     }
 }
 
 test "multiple invalid lish nodes accumulate errors" {
-    var script = try parseSource("::main\n{}\n{}", std.testing.allocator);
-    defer script.deinit();
-    var result = try compile(&script, std.testing.allocator);
+    var result = try compileSource("::main\n{}\n{}", std.testing.allocator);
     switch (result) {
         .ok => |*prog| {
             prog.deinit();
@@ -331,7 +340,7 @@ test "multiple invalid lish nodes accumulate errors" {
         },
         .err => |*errors| {
             defer errors.deinit();
-            try std.testing.expectEqual(@as(usize, 2), errors.items.len);
+            try std.testing.expectEqual(@as(usize, 2), errors.items().len);
         },
     }
 }
@@ -343,9 +352,7 @@ test "compile multiple scenes" {
         \\::shop
         \\Welcome.
     ;
-    var script = try parseSource(source, std.testing.allocator);
-    defer script.deinit();
-    var result = try compile(&script, std.testing.allocator);
+    var result = try compileSource(source, std.testing.allocator);
     switch (result) {
         .ok => |*prog| {
             defer prog.deinit();
@@ -360,9 +367,7 @@ test "compile multiple scenes" {
 }
 
 test "escape sequences in instant_string are processed" {
-    var script = try parseSource("::main\n#\"hello\\nworld\"", std.testing.allocator);
-    defer script.deinit();
-    var result = try compile(&script, std.testing.allocator);
+    var result = try compileSource("::main\n#\"hello\\nworld\"", std.testing.allocator);
     switch (result) {
         .ok => |*prog| {
             defer prog.deinit();
@@ -377,9 +382,7 @@ test "escape sequences in instant_string are processed" {
 }
 
 test "escaped double quote in instant_string" {
-    var script = try parseSource("::main\n#\"say \\\"hi\\\"\"", std.testing.allocator);
-    defer script.deinit();
-    var result = try compile(&script, std.testing.allocator);
+    var result = try compileSource("::main\n#\"say \\\"hi\\\"\"", std.testing.allocator);
     switch (result) {
         .ok => |*prog| {
             defer prog.deinit();
@@ -394,9 +397,7 @@ test "escaped double quote in instant_string" {
 }
 
 test "escaped single quote in char_string" {
-    var script = try parseSource("::main\n@'it\\'s alive'", std.testing.allocator);
-    defer script.deinit();
-    var result = try compile(&script, std.testing.allocator);
+    var result = try compileSource("::main\n@'it\\'s alive'", std.testing.allocator);
     switch (result) {
         .ok => |*prog| {
             defer prog.deinit();
@@ -411,9 +412,7 @@ test "escaped single quote in char_string" {
 }
 
 test "escaped backslash in instant_string" {
-    var script = try parseSource("::main\n#\"path\\\\file\"", std.testing.allocator);
-    defer script.deinit();
-    var result = try compile(&script, std.testing.allocator);
+    var result = try compileSource("::main\n#\"path\\\\file\"", std.testing.allocator);
     switch (result) {
         .ok => |*prog| {
             defer prog.deinit();
@@ -428,9 +427,8 @@ test "escaped backslash in instant_string" {
 }
 
 test "invalid escape in instant_string produces compile error" {
-    var script = try parseSource("::main\n#\"hello\\zworld\"", std.testing.allocator);
-    defer script.deinit();
-    var result = try compile(&script, std.testing.allocator);
+    const source = "::main\n#\"hello\\zworld\"";
+    var result = try compileSource(source, std.testing.allocator);
     switch (result) {
         .ok => |*prog| {
             prog.deinit();
@@ -438,18 +436,16 @@ test "invalid escape in instant_string produces compile error" {
         },
         .err => |*errors| {
             defer errors.deinit();
-            try std.testing.expectEqual(@as(usize, 1), errors.items.len);
-            try std.testing.expectEqualStrings("main", errors.items[0].scene);
-            try std.testing.expectEqual(@as(usize, 1), errors.items[0].errors.len);
-            try std.testing.expectEqualStrings("unknown escape sequence: \\z", errors.items[0].errors[0].message);
+            try std.testing.expectEqual(@as(usize, 1), errors.items().len);
+            try std.testing.expectEqualStrings("unknown escape sequence: \\z", errors.items()[0].message);
+            const span = errors.items()[0].span.?;
+            try std.testing.expectEqualStrings("\\z", source[span.start..span.end]);
         },
     }
 }
 
 test "invalid escape in char_string produces compile error" {
-    var script = try parseSource("::main\n@'bad\\qescape'", std.testing.allocator);
-    defer script.deinit();
-    var result = try compile(&script, std.testing.allocator);
+    var result = try compileSource("::main\n@'bad\\qescape'", std.testing.allocator);
     switch (result) {
         .ok => |*prog| {
             prog.deinit();
@@ -457,26 +453,69 @@ test "invalid escape in char_string produces compile error" {
         },
         .err => |*errors| {
             defer errors.deinit();
-            try std.testing.expectEqual(@as(usize, 1), errors.items.len);
-            try std.testing.expectEqual(@as(usize, 1), errors.items[0].errors.len);
-            try std.testing.expectEqualStrings("unknown escape sequence: \\q", errors.items[0].errors[0].message);
+            try std.testing.expectEqual(@as(usize, 1), errors.items().len);
+            try std.testing.expectEqualStrings("unknown escape sequence: \\q", errors.items()[0].message);
         },
     }
 }
 
-test "compiled programme is independent from source script" {
-    var script = try parseSource("::main\nHello.", std.testing.allocator);
-    var result = try compile(&script, std.testing.allocator);
-    script.deinit();
+test "compiled programme is independent from its source" {
+    const source = try std.testing.allocator.dupe(u8, "::main\nHello.{ say \"hi\" }");
+    var result = try compileSource(source, std.testing.allocator);
+    @memset(source, 'x');
+    std.testing.allocator.free(source);
     switch (result) {
         .ok => |*prog| {
             defer prog.deinit();
             const scene = prog.getScene("main").?;
             try std.testing.expectEqualStrings("Hello.", scene[0][0].text);
+            try std.testing.expectEqualStrings("{ say \"hi\" }", prog.source[13..]);
         },
         .err => |*errors| {
             errors.deinit();
             return error.TestUnexpectedResult;
         },
     }
+}
+
+fn reportFor(source: []const u8, allocator: Allocator) ![]const u8 {
+    var result = try compileSource(source, allocator);
+    switch (result) {
+        .ok => |*compiled| {
+            compiled.deinit();
+            return error.TestUnexpectedResult;
+        },
+        .err => |*errors| {
+            defer errors.deinit();
+            var output: std.Io.Writer.Allocating = .init(allocator);
+            errdefer output.deinit();
+            try errors.write(&output.writer, "story.folio", false);
+            return output.toOwnedSlice();
+        },
+    }
+}
+
+test "a lex mistake is reported like any other, at its place" {
+    const report = try reportFor("::main\nHi.\n;;\n\nYou see{ say 1", std.testing.allocator);
+    defer std.testing.allocator.free(report);
+    try std.testing.expectEqualStrings("story.folio:5:8: this block is never closed\n  You see{ say 1\n         ^\n", report);
+}
+
+test "every mistake is reported at once, in source order, with a missing main last, even in a scene that can never play" {
+    const report = try reportFor("::shop\n#\"a\\q\"\n::shop\n{ (concat }\n", std.testing.allocator);
+    defer std.testing.allocator.free(report);
+    try std.testing.expectEqualStrings(
+        "story.folio:2:4: unknown escape sequence: \\q\n  #\"a\\q\"\n     ^^\n" ++
+            "story.folio:3:1: scene 'shop' is already defined at 1:1\n  ::shop\n  ^^^^^^\n" ++
+            "story.folio:4:3: Missing closing parenthesis\n  { (concat }\n    ^\n" ++
+            "story.folio: there is no '::main' scene, where the story starts\n",
+        report,
+    );
+}
+
+test "a lish mistake in a block is placed in the .folio file" {
+    const report = try reportFor("::main\nHi.\n{ (concat \"a\" }\n", std.testing.allocator);
+    defer std.testing.allocator.free(report);
+    try std.testing.expect(std.mem.startsWith(u8, report, "story.folio:3:"));
+    try std.testing.expect(std.mem.find(u8, report, "\n  { (concat \"a\" }\n") != null);
 }

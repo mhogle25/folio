@@ -7,6 +7,13 @@ const Programme = prog_mod.Programme;
 const ProgrammeScene = prog_mod.ProgrammeScene;
 const ProgrammeBeat = prog_mod.ProgrammeBeat;
 const ProgrammeNode = prog_mod.ProgrammeNode;
+const ProgrammeBlock = prog_mod.ProgrammeBlock;
+
+/// A place in the .folio source, both counted from 1; the column counts characters.
+pub const Location = struct {
+    line: usize,
+    column: usize,
+};
 
 /// Interface for receiving runner output. Implement by constructing a
 /// RenderTarget with a context pointer and a Vtable of function pointers.
@@ -17,19 +24,19 @@ pub const RenderTarget = struct {
     pub const Error = std.Io.Writer.Error;
 
     pub const Vtable = struct {
-        /// Called once per character during typewriter emission.
-        appendChar: *const fn (*anyopaque, u8) Error!void,
+        /// Called once per character during typewriter emission, with the character's UTF-8 bytes.
+        appendChar: *const fn (*anyopaque, []const u8) Error!void,
         /// Called to emit a string all at once (instant display).
         appendText: *const fn (*anyopaque, []const u8) Error!void,
         /// Called when transitioning to the next section.
         clear: *const fn (*anyopaque) Error!void,
-        /// Called when a lish expression fails at runtime. message is valid only
-        /// for the duration of the call — copy it if you need to retain it.
-        reportError: *const fn (*anyopaque, []const u8) Error!void,
+        /// Called when a lish expression fails at runtime, with where in the script when known. message
+        /// is valid only for the duration of the call: copy it to keep it.
+        reportError: *const fn (*anyopaque, []const u8, ?Location) Error!void,
     };
 
-    pub fn appendChar(self: RenderTarget, char: u8) Error!void {
-        return self.vtable.appendChar(self.context, char);
+    pub fn appendChar(self: RenderTarget, character: []const u8) Error!void {
+        return self.vtable.appendChar(self.context, character);
     }
 
     pub fn appendText(self: RenderTarget, text: []const u8) Error!void {
@@ -40,8 +47,8 @@ pub const RenderTarget = struct {
         return self.vtable.clear(self.context);
     }
 
-    pub fn reportError(self: RenderTarget, message: []const u8) Error!void {
-        return self.vtable.reportError(self.context, message);
+    pub fn reportError(self: RenderTarget, message: []const u8, location: ?Location) Error!void {
+        return self.vtable.reportError(self.context, message, location);
     }
 };
 
@@ -76,7 +83,7 @@ pub const Runner = struct {
     eval_arena: std.heap.ArenaAllocator,
 
     // Commands deferred with %{ } — fired in order when the player confirms.
-    deferred_queue: std.ArrayList(lish.exec.Unit),
+    deferred_queue: std.ArrayList(ProgrammeBlock),
 
     // Position
     runner_state: RunnerState,
@@ -252,8 +259,9 @@ pub const Runner = struct {
         if (self.current_text.len > 0) {
             if (self.char_index < self.current_text.len) {
                 if (self.char_timer < ms_per_char) return false;
-                try self.render_target.appendChar(self.current_text[self.char_index]);
-                self.char_index += 1;
+                const character = characterAt(self.current_text, self.char_index);
+                try self.render_target.appendChar(character);
+                self.char_index += character.len;
                 self.char_timer -= ms_per_char;
                 return true;
             }
@@ -282,16 +290,16 @@ pub const Runner = struct {
         }
 
         switch (beat[self.node_index]) {
-            .lish_inline => |expr| {
+            .lish_inline => |block| {
                 // Fires at typewriter position — immediately before the next character.
                 self.node_index += 1;
-                try self.executeSideEffect(expr);
+                try self.executeSideEffect(block);
                 return true;
             },
-            .lish_defer => |expr| {
+            .lish_defer => |block| {
                 // Queued for confirm time — fires when the player advances.
                 self.node_index += 1;
-                try self.deferUnit(expr);
+                try self.deferUnit(block);
                 return true;
             },
             .instant_string => |str| {
@@ -299,8 +307,8 @@ pub const Runner = struct {
                 self.node_index += 1;
                 return true;
             },
-            .instant_lish => |expr| {
-                const str = try self.evaluateToString(expr);
+            .instant_lish => |block| {
+                const str = try self.evaluateToString(block);
                 if (str.len > 0) try self.render_target.appendText(str);
                 self.node_index += 1;
                 return true;
@@ -321,9 +329,9 @@ pub const Runner = struct {
                 self.char_index = 0;
                 return true;
             },
-            .char_lish => |expr| {
+            .char_lish => |block| {
                 // Always char-by-char; evaluate once then drip.
-                self.current_text = try self.evaluateToString(expr);
+                self.current_text = try self.evaluateToString(block);
                 self.char_index = 0;
                 return true;
             },
@@ -352,12 +360,12 @@ pub const Runner = struct {
             const prog_node = beat[self.node_index];
             self.node_index += 1;
             switch (prog_node) {
-                .lish_inline => |expr| try self.executeSideEffect(expr),
-                .lish_defer => |expr| try self.deferUnit(expr),
+                .lish_inline => |block| try self.executeSideEffect(block),
+                .lish_defer => |block| try self.deferUnit(block),
                 .text, .char_string => |str| try self.render_target.appendText(str),
                 .instant_string => |str| try self.render_target.appendText(str),
-                .char_lish, .instant_lish => |expr| {
-                    const str = try self.evaluateToString(expr);
+                .char_lish, .instant_lish => |block| {
+                    const str = try self.evaluateToString(block);
                     if (str.len > 0) try self.render_target.appendText(str);
                 },
             }
@@ -374,8 +382,8 @@ pub const Runner = struct {
         self.deferred_queue = .empty;
         defer pending.deinit(self.allocator);
 
-        for (pending.items) |expr| {
-            try self.executeSideEffect(expr);
+        for (pending.items) |block| {
+            try self.executeSideEffect(block);
         }
 
         try self.render_target.clear();
@@ -392,60 +400,81 @@ pub const Runner = struct {
         self.enterBeat();
     }
 
-    fn deferUnit(self: *Runner, unit: lish.exec.Unit) RenderTarget.Error!void {
-        self.deferred_queue.append(self.allocator, unit) catch |err| switch (err) {
-            error.OutOfMemory => try self.render_target.reportError("out of memory"),
+    fn deferUnit(self: *Runner, block: ProgrammeBlock) RenderTarget.Error!void {
+        self.deferred_queue.append(self.allocator, block) catch |err| switch (err) {
+            error.OutOfMemory => try self.render_target.reportError("out of memory", null),
         };
     }
 
-    fn executeSideEffect(self: *Runner, unit: lish.exec.Unit) RenderTarget.Error!void {
+    fn executeSideEffect(self: *Runner, block: ProgrammeBlock) RenderTarget.Error!void {
         var env = lish.Env{
             .registry = self.registry,
             .allocator = self.eval_arena.allocator(),
         };
-        const frame = env.enterUnit(unit.unit_id, unit.site_count) catch |err| switch (err) {
-            error.OutOfMemory => return self.render_target.reportError("out of memory"),
+        const frame = env.enterUnit(block.unit.unit_id, block.unit.site_count) catch |err| switch (err) {
+            error.OutOfMemory => return self.render_target.reportError("out of memory", null),
         };
         defer env.exitUnit(frame);
-        _ = unit.root.proc(&env, self.scope) catch |err| {
-            const message = switch (err) {
-                error.RuntimeError => if (env.runtime_error) |re| re.message else "unknown error",
-                error.OutOfMemory => "out of memory",
-            };
-            try self.render_target.reportError(message);
-        };
+        _ = block.unit.root.proc(&env, self.scope) catch |err| try self.reportFailure(&env, err, block);
     }
 
-    fn evaluateToString(self: *Runner, unit: lish.exec.Unit) RenderTarget.Error![]const u8 {
+    fn evaluateToString(self: *Runner, block: ProgrammeBlock) RenderTarget.Error![]const u8 {
         const eval_alloc = self.eval_arena.allocator();
         var env = lish.Env{
             .registry = self.registry,
             .allocator = eval_alloc,
         };
-        const frame = env.enterUnit(unit.unit_id, unit.site_count) catch |err| switch (err) {
+        const frame = env.enterUnit(block.unit.unit_id, block.unit.site_count) catch |err| switch (err) {
             error.OutOfMemory => {
-                try self.render_target.reportError("out of memory");
+                try self.render_target.reportError("out of memory", null);
                 return "";
             },
         };
         defer env.exitUnit(frame);
-        const result = unit.root.proc(&env, self.scope) catch |err| {
-            const message = switch (err) {
-                error.RuntimeError => if (env.runtime_error) |re| re.message else "unknown error",
-                error.OutOfMemory => "out of memory",
-            };
-            try self.render_target.reportError(message);
+        const result = block.unit.root.proc(&env, self.scope) catch |err| {
+            try self.reportFailure(&env, err, block);
             return "";
         };
         const value = result orelse return "";
         return valueToString(value, eval_alloc) catch |err| switch (err) {
             error.OutOfMemory => {
-                try self.render_target.reportError("out of memory");
+                try self.render_target.reportError("out of memory", null);
                 return "";
             },
         };
     }
+
+    fn reportFailure(self: *Runner, env: *const lish.Env, err: lish.exec.ExecError, block: ProgrammeBlock) RenderTarget.Error!void {
+        switch (err) {
+            error.OutOfMemory => return self.render_target.reportError("out of memory", null),
+            error.RuntimeError => {
+                const problem = env.runtime_error orelse return self.render_target.reportError("unknown error", self.locate(block.start));
+                return self.render_target.reportError(problem.message, self.locate(failureOffset(block, problem)));
+            },
+        }
+    }
+
+    fn locate(self: *const Runner, offset: usize) Location {
+        const where = lish.diagnostics.locate(self.programme.source, offset);
+        return .{ .line = where.line, .column = where.column };
+    }
 };
+
+fn failureOffset(block: ProgrammeBlock, problem: lish.exec.RuntimeErr) usize {
+    // A place inside a macro's own text isn't in the .folio file, so the block stands in for it.
+    if (problem.macro != null) return block.start;
+    const position = problem.position orelse return block.start;
+    return block.start + position.start;
+}
+
+fn characterAt(text: []const u8, index: usize) []const u8 {
+    if (std.ascii.isAscii(text[index])) return text[index..][0..1];
+    const length = std.unicode.utf8ByteSequenceLength(text[index]) catch |err| switch (err) {
+        // A byte that doesn't start a UTF-8 character stands alone.
+        error.Utf8InvalidStartByte => return text[index..][0..1],
+    };
+    return text[index..@min(text.len, index + length)];
+}
 
 fn valueToString(value: lish.Value, allocator: Allocator) Allocator.Error![]const u8 {
     return switch (value) {
@@ -504,14 +533,7 @@ const lexer = @import("lexer.zig");
 const parser = @import("parser.zig");
 
 fn parseAndCompile(source: []const u8, allocator: Allocator) !prog_mod.Programme {
-    var script = blk: {
-        const tokens = try lexer.tokenize(source, allocator);
-        defer allocator.free(tokens);
-        break :blk try parser.parse(tokens, allocator);
-    };
-    defer script.deinit();
-
-    var result = try prog_mod.compile(&script, allocator);
+    var result = try prog_mod.compileSource(source, allocator);
     return switch (result) {
         .ok => |prog| prog,
         .err => |*errors| {
@@ -527,14 +549,16 @@ const TestTarget = struct {
     clears: usize,
     /// Slices into the runner's eval arena — valid as long as the runner is alive.
     error_log: std.ArrayList([]const u8),
+    error_locations: std.ArrayList(?Location),
 
     fn init(allocator: Allocator) TestTarget {
-        return .{ .allocator = allocator, .buffer = .empty, .clears = 0, .error_log = .empty };
+        return .{ .allocator = allocator, .buffer = .empty, .clears = 0, .error_log = .empty, .error_locations = .empty };
     }
 
     fn deinit(self: *TestTarget) void {
         self.buffer.deinit(self.allocator);
         self.error_log.deinit(self.allocator);
+        self.error_locations.deinit(self.allocator);
     }
 
     fn renderTarget(self: *TestTarget) RenderTarget {
@@ -552,9 +576,9 @@ const TestTarget = struct {
         .reportError = reportError,
     };
 
-    fn appendChar(ctx: *anyopaque, char: u8) RenderTarget.Error!void {
+    fn appendChar(ctx: *anyopaque, character: []const u8) RenderTarget.Error!void {
         const self: *TestTarget = @ptrCast(@alignCast(ctx));
-        self.buffer.append(self.allocator, char) catch return error.WriteFailed;
+        self.buffer.appendSlice(self.allocator, character) catch return error.WriteFailed;
     }
 
     fn appendText(ctx: *anyopaque, text: []const u8) RenderTarget.Error!void {
@@ -568,9 +592,10 @@ const TestTarget = struct {
         self.clears += 1;
     }
 
-    fn reportError(ctx: *anyopaque, message: []const u8) RenderTarget.Error!void {
+    fn reportError(ctx: *anyopaque, message: []const u8, location: ?Location) RenderTarget.Error!void {
         const self: *TestTarget = @ptrCast(@alignCast(ctx));
         self.error_log.append(self.allocator, message) catch return error.WriteFailed;
+        self.error_locations.append(self.allocator, location) catch return error.WriteFailed;
     }
 };
 
@@ -1117,7 +1142,7 @@ const BrokenOutputTarget = struct {
         .reportError = reportError,
     };
 
-    fn appendChar(_: *anyopaque, _: u8) RenderTarget.Error!void {
+    fn appendChar(_: *anyopaque, _: []const u8) RenderTarget.Error!void {
         return error.WriteFailed;
     }
 
@@ -1129,7 +1154,7 @@ const BrokenOutputTarget = struct {
         return error.WriteFailed;
     }
 
-    fn reportError(context: *anyopaque, message: []const u8) RenderTarget.Error!void {
+    fn reportError(context: *anyopaque, message: []const u8, _: ?Location) RenderTarget.Error!void {
         const self: *BrokenOutputTarget = @ptrCast(@alignCast(context));
         self.reported.append(self.allocator, message) catch return error.WriteFailed;
     }
@@ -1297,4 +1322,95 @@ test "speed and delay refuse a negative number or NaN, naming it" {
         try std.testing.expectEqual(@as(f64, 1.0), runner.config.chars_per_sec);
         try std.testing.expectEqual(@as(f64, 0), runner.pause_remaining);
     }
+}
+
+test "a runtime mistake is placed in the .folio file: at the failing op, or at the call when it failed inside a macro" {
+    var programme = try parseAndCompile("::main\nHi{ say 1 }{ panic \"boom\" }\n\u{e9}{ + 1 (boom \"inside\") }there", std.testing.allocator);
+    defer programme.deinit();
+    var target = TestTarget.init(std.testing.allocator);
+    defer target.deinit();
+    var registry = lish.Registry.init(std.testing.allocator);
+    defer registry.deinit(std.testing.allocator);
+    try lish.builtins.registerAll(&registry, std.testing.allocator);
+    _ = try lish.process.loadMacroModule(&registry, "boom x | + 1 (panic :x) ;");
+    var runner = Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
+    defer runner.deinit();
+
+    try std.testing.expect(runner.loadScene("main"));
+    _ = try runner.advance(1_000_000);
+    try std.testing.expectEqual(@as(usize, 2), target.error_log.items.len);
+    try std.testing.expectEqualStrings("boom", target.error_log.items[0]);
+    try std.testing.expectEqual(@as(?Location, .{ .line = 2, .column = 14 }), target.error_locations.items[0]);
+    try std.testing.expectEqualStrings("inside", target.error_log.items[1]);
+    try std.testing.expectEqual(@as(?Location, .{ .line = 3, .column = 8 }), target.error_locations.items[1]);
+}
+
+test "the typewriter emits one whole character per step, however many bytes it is" {
+    var programme = try parseAndCompile("::main\n\u{e9}\u{1f600}x", std.testing.allocator);
+    defer programme.deinit();
+    var target = TestTarget.init(std.testing.allocator);
+    defer target.deinit();
+    var registry = lish.Registry.init(std.testing.allocator);
+    defer registry.deinit(std.testing.allocator);
+    var runner = Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
+    defer runner.deinit();
+
+    try std.testing.expect(runner.loadScene("main"));
+    _ = try runner.advance(1000);
+    try std.testing.expectEqualStrings("\u{e9}", target.output());
+    _ = try runner.advance(1000);
+    try std.testing.expectEqualStrings("\u{e9}\u{1f600}", target.output());
+    _ = try runner.advance(1000);
+    try std.testing.expectEqualStrings("\u{e9}\u{1f600}x", target.output());
+}
+
+test "a mistake lish places inside a macro's own text is placed at its block, never at the macro's offset" {
+    var registry = lish.Registry.init(std.testing.allocator);
+    defer registry.deinit(std.testing.allocator);
+    _ = try lish.process.loadMacroModule(&registry, "boom x | panic :x ;");
+    const macro = registry.getMacro("boom") orelse return error.TestExpectedMacro;
+
+    const block: ProgrammeBlock = .{ .unit = undefined, .start = 40 };
+    const in_macro: lish.exec.RuntimeErr = .{ .category = .internal, .message = "inside", .macro = macro, .position = .{ .start = 9, .end = 14 } };
+    try std.testing.expectEqual(@as(usize, 40), failureOffset(block, in_macro));
+    const in_block: lish.exec.RuntimeErr = .{ .category = .internal, .message = "here", .position = .{ .start = 9, .end = 14 } };
+    try std.testing.expectEqual(@as(usize, 49), failureOffset(block, in_block));
+}
+
+test "a runtime mistake deep in a block is placed at the failing expression, not the block's start" {
+    var programme = try parseAndCompile("::main\nHi{ + 1 (panic \"boom\") }", std.testing.allocator);
+    defer programme.deinit();
+    var target = TestTarget.init(std.testing.allocator);
+    defer target.deinit();
+    var registry = lish.Registry.init(std.testing.allocator);
+    defer registry.deinit(std.testing.allocator);
+    try lish.builtins.registerAll(&registry, std.testing.allocator);
+    var runner = Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
+    defer runner.deinit();
+
+    try std.testing.expect(runner.loadScene("main"));
+    _ = try runner.advance(1_000_000);
+    try std.testing.expectEqual(@as(usize, 1), target.error_locations.items.len);
+    try std.testing.expectEqual(@as(?Location, .{ .line = 2, .column = 9 }), target.error_locations.items[0]);
+}
+
+test "a compiled programme still runs after the text it was compiled from is gone" {
+    const source = try std.testing.allocator.dupe(u8, "::main\n#{ concat \"a\" \"b\" }");
+    var programme = try parseAndCompile(source, std.testing.allocator);
+    defer programme.deinit();
+    @memset(source, 'x');
+    std.testing.allocator.free(source);
+
+    var target = TestTarget.init(std.testing.allocator);
+    defer target.deinit();
+    var registry = lish.Registry.init(std.testing.allocator);
+    defer registry.deinit(std.testing.allocator);
+    try lish.builtins.registerAll(&registry, std.testing.allocator);
+    var runner = Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
+    defer runner.deinit();
+
+    try std.testing.expect(runner.loadScene("main"));
+    _ = try runner.advance(1_000_000);
+    try std.testing.expectEqualStrings("ab", target.output());
+    try std.testing.expectEqual(@as(usize, 0), target.error_log.items.len);
 }

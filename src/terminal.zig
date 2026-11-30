@@ -93,13 +93,9 @@ pub const TerminalTarget = struct {
         return @ptrCast(@alignCast(context));
     }
 
-    fn appendChar(context: *anyopaque, char: u8) RenderTarget.Error!void {
+    fn appendChar(context: *anyopaque, character: []const u8) RenderTarget.Error!void {
         const target = fromContext(context);
-        if (char == '\n') {
-            try target.writer.writeAll("\r\n");
-        } else {
-            try target.writer.writeByte(char);
-        }
+        try writeLines(target.writer, character);
         try target.writer.flush();
     }
 
@@ -115,9 +111,10 @@ pub const TerminalTarget = struct {
         try target.writer.flush();
     }
 
-    fn reportError(context: *anyopaque, message: []const u8) RenderTarget.Error!void {
+    fn reportError(context: *anyopaque, message: []const u8, location: ?runner_mod.Location) RenderTarget.Error!void {
         const target = fromContext(context);
         try target.writer.writeAll("\r\n\x1b[31m[error] ");
+        if (location) |where| try target.writer.print("{d}:{d}: ", .{ where.line, where.column });
         try writeLines(target.writer, message);
         try target.writer.writeAll("\x1b[0m\r\n");
         try target.writer.flush();
@@ -132,19 +129,6 @@ fn writeLines(writer: *std.Io.Writer, text: []const u8) std.Io.Writer.Error!void
         remaining = remaining[index + 1 ..];
     }
     try writer.writeAll(remaining);
-}
-
-pub fn printCompileErrors(errors: *const folio.programme.CompileErrors, writer: *std.Io.Writer) std.Io.Writer.Error!void {
-    for (errors.items) |node_err| {
-        for (node_err.errors) |script_err| {
-            try writer.print("folio: [{s} beat {d} node {d}] {s}\n", .{
-                node_err.scene,
-                node_err.beat_index,
-                node_err.node_index,
-                script_err.message,
-            });
-        }
-    }
 }
 
 /// Plays until the scene is done or the player quits. A render, poll or read failure is returned.
@@ -202,11 +186,21 @@ test "the terminal target writes newlines as \r\n and returns a failed write" {
     var target = TerminalTarget.init(&output);
     const render_target = target.renderTarget();
     try render_target.appendText("a\nb");
-    try render_target.appendChar('\n');
-    try std.testing.expectEqualStrings("a\r\nb\r\n", output.buffered());
+    try render_target.appendChar("\n");
+    try render_target.appendChar("\u{e9}");
+    try std.testing.expectEqualStrings("a\r\nb\r\n\u{e9}", output.buffered());
 
     var dead_output = std.Io.Writer.fixed(&.{});
     var dead_target = TerminalTarget.init(&dead_output);
     try std.testing.expectError(error.WriteFailed, dead_target.renderTarget().appendText("x"));
-    try std.testing.expectError(error.WriteFailed, dead_target.renderTarget().reportError("x"));
+    try std.testing.expectError(error.WriteFailed, dead_target.renderTarget().reportError("x", null));
+}
+
+test "the terminal target shows a runtime mistake with its line and column when it has them" {
+    var buffer: [128]u8 = undefined;
+    var output = std.Io.Writer.fixed(&buffer);
+    var target = TerminalTarget.init(&output);
+    try target.renderTarget().reportError("boom", .{ .line = 2, .column = 14 });
+    try target.renderTarget().reportError("out of memory", null);
+    try std.testing.expectEqualStrings("\r\n\x1b[31m[error] 2:14: boom\x1b[0m\r\n\r\n\x1b[31m[error] out of memory\x1b[0m\r\n", output.buffered());
 }

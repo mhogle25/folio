@@ -29,18 +29,9 @@ pub fn dumpOps(writer: *std.Io.Writer, allocator: std.mem.Allocator) !void {
     try lish.introspect.serializeOperations(writer, &registry, allocator);
 }
 
-/// Compile a folio source string into an executable Programme.
-/// Returns a `CompileResult` — call `.ok.deinit()` or `.err.deinit()` when done.
-pub fn compileSource(source: []const u8, allocator: std.mem.Allocator) !programme.CompileResult {
-    const tokens = try lexer.tokenize(source, allocator);
-    defer allocator.free(tokens);
-    var script = try parser.parse(tokens, allocator);
-    defer script.deinit();
-    return programme.compile(&script, allocator);
-}
+pub const compileSource = programme.compileSource;
 
-/// Read a file and compile it as a folio script.
-/// Returns a `CompileResult` — call `.ok.deinit()` or `.err.deinit()` when done.
+/// Read a file and compile it as `compileSource` does; only reading the file adds errors of its own.
 pub fn compileFile(io: std.Io, path: []const u8, allocator: std.mem.Allocator) !programme.CompileResult {
     const source = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(1024 * 1024));
     defer allocator.free(source);

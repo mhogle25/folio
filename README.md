@@ -24,9 +24,11 @@ This is a different scene.
 ;;
 ```
 
-- `::name` declares a new scene. Scripts must have a `main` scene.
+- `::name` declares a new scene.
 - `;;` separates beats within a scene.
-- Every script must contain a `::main` scene.
+- Every script must contain a `::main` scene, where the story starts.
+- Each scene name is used once: a repeated name is an error that says where the first one is.
+- Everything belongs to a scene: anything before the first `::name` other than blank lines and `//` comments is an error.
 
 ### Comments
 
@@ -132,28 +134,31 @@ your_module.addImport("folio", folio_mod);
 
 ### Compiling a Script
 
-`compileFile` and `compileSource` collapse tokenize → parse → compile into a single call:
+`compileFile` and `compileSource` collapse tokenize, parse and compile into a single call. Every mistake in the script comes back at once in `.err`: an unclosed block or string, a repeated scene, text before the first scene, a missing `::main`, a bad escape, or a lish mistake inside a block. The call itself fails only when the file can't be read or memory runs out.
 
 ```zig
 const folio = @import("folio");
 
-var compile_result = try folio.compileFile("scene.folio", allocator);
+var compile_result = try folio.compileFile(io, "scene.folio", allocator);
 
 var prog = switch (compile_result) {
     .ok => |p| p,
     .err => |*errors| {
         defer errors.deinit();
-        for (errors.items) |node_err| {
-            for (node_err.errors) |verr| {
-                std.debug.print("[{s} beat {d}] {s}\n", .{
-                    node_err.scene, node_err.beat_index, verr.message,
-                });
-            }
-        }
+        try errors.write(stderr, "scene.folio", false);
         return error.CompileFailed;
     },
 };
 defer prog.deinit();
+```
+
+`write` prints each mistake the way lish prints its own, with the line marked (`errors.items()` gives each one's message and byte span to show them another way):
+
+```
+scene.folio:4:1: scene 'shop' is already defined at 2:1
+  ::shop
+  ^^^^^^
+scene.folio: there is no '::main' scene, where the story starts
 ```
 
 Use `compileSource` if you already have the source text in memory:
@@ -182,29 +187,30 @@ const MyTarget = struct {
         .reportError = reportError,
     };
 
-    fn appendChar(ctx: *anyopaque, char: u8) void {
+    fn appendChar(ctx: *anyopaque, character: []const u8) folio.runner.RenderTarget.Error!void {
         const self: *MyTarget = @ptrCast(@alignCast(ctx));
         _ = self;
-        // emit one character to your renderer
+        // emit one character (its UTF-8 bytes) to your renderer
     }
 
-    fn appendText(ctx: *anyopaque, text: []const u8) void {
+    fn appendText(ctx: *anyopaque, text: []const u8) folio.runner.RenderTarget.Error!void {
         const self: *MyTarget = @ptrCast(@alignCast(ctx));
         _ = self;
         // emit a full string at once (instant display)
     }
 
-    fn clear(ctx: *anyopaque) void {
+    fn clear(ctx: *anyopaque) folio.runner.RenderTarget.Error!void {
         const self: *MyTarget = @ptrCast(@alignCast(ctx));
         _ = self;
         // clear the display (called between beats)
     }
 
-    fn reportError(ctx: *anyopaque, message: []const u8) void {
+    fn reportError(ctx: *anyopaque, message: []const u8, location: ?folio.runner.Location) folio.runner.RenderTarget.Error!void {
         const self: *MyTarget = @ptrCast(@alignCast(ctx));
         _ = self;
-        // display or log a lish runtime error
+        // display or log a lish runtime error; `location` is its line and column in the script, when known
         _ = message;
+        _ = location;
     }
 };
 
@@ -216,12 +222,12 @@ defer session.deinit();
 // 3. Load a scene and drive the loop
 _ = session.loadScene("main");
 
-// Call advance() every frame with elapsed time in milliseconds
-const state = session.advance(delta_ms);
+// Call advance() every frame with elapsed time in milliseconds; a failed render is returned
+const state = try session.advance(delta_ms);
 
 // When state is .waiting, show a prompt and wait for the player
 if (state == .waiting) {
-    session.confirm();
+    try session.confirm();
 }
 ```
 

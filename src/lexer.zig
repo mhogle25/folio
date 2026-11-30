@@ -10,6 +10,19 @@ pub const LexError = error{
     EmptySceneName,
 };
 
+pub fn lexErrorMessage(problem: LexError) []const u8 {
+    return switch (problem) {
+        error.UnclosedBrace => "this block is never closed",
+        error.UnclosedString => "this string is never closed",
+        error.EmptySceneName => "'::' needs a scene name",
+    };
+}
+
+/// Where `part`, a slice of `source` such as a token's `value`, begins in `source`.
+pub fn offsetOf(source: []const u8, part: []const u8) usize {
+    return @intFromPtr(part.ptr) - @intFromPtr(source.ptr);
+}
+
 pub fn tokenize(source: []const u8, allocator: std.mem.Allocator) ![]Token {
     var lexer = Lexer.init(source);
     return lexer.scan(allocator);
@@ -56,7 +69,7 @@ const Lexer = struct {
             if (self.at_line_start) self.skipSpaces();
 
             if (self.pos >= self.source.len) {
-                return Token{ .token_type = .eof, .value = "", .start = self.pos };
+                return Token{ .token_type = .eof, .value = self.source[self.pos..], .start = self.pos };
             }
 
             const start = self.pos;
@@ -80,7 +93,7 @@ const Lexer = struct {
                 if (ch == tok.BEAT_SIGIL and self.peekAt(1) == tok.BEAT_SIGIL) {
                     self.pos += 2;
                     self.skipToNewline();
-                    return Token{ .token_type = .beat_break, .value = "", .start = start };
+                    return Token{ .token_type = .beat_break, .value = self.source[start .. start + 2], .start = start };
                 }
             }
 
@@ -89,7 +102,7 @@ const Lexer = struct {
             if (ch == tok.NEWLINE) {
                 self.pos += 1;
                 self.at_line_start = true;
-                return Token{ .token_type = .text, .value = "\n", .start = start };
+                return Token{ .token_type = .text, .value = self.source[start..self.pos], .start = start };
             }
 
             if (ch == tok.BLOCK_OPEN) {
