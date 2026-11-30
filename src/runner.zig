@@ -176,7 +176,8 @@ pub const Runner = struct {
             self.pause_remaining = 0;
         }
 
-        self.char_timer += remaining;
+        // Speed 0 is a pause: time spent in it isn't owed once the speed comes back.
+        if (self.config.chars_per_sec > 0) self.char_timer += remaining;
         const ms_per_char = 1000.0 / self.config.chars_per_sec;
 
         while (try self.step(ms_per_char)) {
@@ -1226,5 +1227,74 @@ test "a value whose evaluation runs out of memory is reported, never shown as no
         _ = try runner.advance(1000);
         try std.testing.expect(target.output().len > 0 or target.error_log.items.len > 0);
         if (!fail_once.failed) break;
+    }
+}
+
+test "speed 0 pauses the typewriter, and the paused time isn't emitted when the speed comes back" {
+    var programme = try parseAndCompile("::main\n{ speed 0 }ABCDE", std.testing.allocator);
+    defer programme.deinit();
+    var target = TestTarget.init(std.testing.allocator);
+    defer target.deinit();
+    var registry = lish.Registry.init(std.testing.allocator);
+    defer registry.deinit(std.testing.allocator);
+    var runner = Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
+    defer runner.deinit();
+    try ops_mod.registerAll(&registry, &runner, std.testing.allocator);
+
+    try std.testing.expect(runner.loadScene("main"));
+    _ = try runner.advance(0);
+    _ = try runner.advance(10_000);
+    try std.testing.expectEqualStrings("", target.output());
+
+    runner.config.chars_per_sec = 1.0;
+    _ = try runner.advance(1000);
+    try std.testing.expectEqualStrings("A", target.output());
+}
+
+test "an infinite delay holds the typewriter" {
+    var programme = try parseAndCompile("::main\n{ delay (** 10.0 400) }AB", std.testing.allocator);
+    defer programme.deinit();
+    var target = TestTarget.init(std.testing.allocator);
+    defer target.deinit();
+    var registry = lish.Registry.init(std.testing.allocator);
+    defer registry.deinit(std.testing.allocator);
+    var runner = Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
+    defer runner.deinit();
+    try lish.builtins.registerAll(&registry, std.testing.allocator);
+    try ops_mod.registerAll(&registry, &runner, std.testing.allocator);
+
+    try std.testing.expect(runner.loadScene("main"));
+    _ = try runner.advance(0);
+    _ = try runner.advance(1e12);
+    try std.testing.expectEqualStrings("", target.output());
+    try std.testing.expectEqual(@as(usize, 0), target.error_log.items.len);
+}
+
+test "speed and delay refuse a negative number or NaN, naming it" {
+    const cases = [_]struct { script: []const u8, message: []const u8 }{
+        .{ .script = "::main\n{ speed -1 }A", .message = "'speed' expects a number that is 0 or more, got -1" },
+        .{ .script = "::main\n{ speed -0.5 }A", .message = "'speed' expects a number that is 0 or more, got -0.5" },
+        .{ .script = "::main\n{ speed (- (** 10.0 400) (** 10.0 400)) }A", .message = "'speed' expects a number that is 0 or more, got -nan" },
+        .{ .script = "::main\n{ delay -5 }A", .message = "'delay' expects a number that is 0 or more, got -5" },
+        .{ .script = "::main\n{ delay (- 0 (** 10.0 400)) }A", .message = "'delay' expects a number that is 0 or more, got -inf" },
+    };
+    for (cases) |case| {
+        var programme = try parseAndCompile(case.script, std.testing.allocator);
+        defer programme.deinit();
+        var target = TestTarget.init(std.testing.allocator);
+        defer target.deinit();
+        var registry = lish.Registry.init(std.testing.allocator);
+        defer registry.deinit(std.testing.allocator);
+        var runner = Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
+        defer runner.deinit();
+        try lish.builtins.registerAll(&registry, std.testing.allocator);
+        try ops_mod.registerAll(&registry, &runner, std.testing.allocator);
+
+        try std.testing.expect(runner.loadScene("main"));
+        _ = try runner.advance(0);
+        try std.testing.expectEqual(@as(usize, 1), target.error_log.items.len);
+        try std.testing.expectEqualStrings(case.message, target.error_log.items[0]);
+        try std.testing.expectEqual(@as(f64, 1.0), runner.config.chars_per_sec);
+        try std.testing.expectEqual(@as(f64, 0), runner.pause_remaining);
     }
 }

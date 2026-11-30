@@ -315,8 +315,8 @@ pub const RunnerConfig = struct {
 |----|------|-------------|
 | `instant` | 0\|1 | Toggle instant mode (0 args), or set it by truthiness (1 arg) |
 | `ffwd` | 0\|1 | Toggle fast-forward mode (0 args), or set it by truthiness (1 arg). When enabled, confirm() while the typewriter is emitting flushes the beat instantly. |
-| `speed` | 0\|1 | Set typewriter speed: `"slow"` (30), `"normal"` (60), `"fast"` (120), or a number (chars/sec). No arguments resets to the host-configured default. |
-| `delay` | 1 | Pause typewriter: `"short"` (250ms), `"medium"` (500ms), `"long"` (1000ms), or a number (ms) |
+| `speed` | 0\|1 | Set typewriter speed: `"slow"` (30), `"normal"` (60), `"fast"` (120), or a number (chars/sec) of 0 or more; 0 pauses the typewriter until the speed is set again. No arguments resets to the host-configured default. |
+| `delay` | 1 | Pause typewriter: `"short"` (250ms), `"medium"` (500ms), `"long"` (1000ms), or a number (ms) of 0 or more |
 | `scene` | 1 | Jump to a named scene |
 | `skip` | 0 | Flush current beat and immediately advance to the next |
 | `continue` | 0 | Flush current beat to waiting state without advancing |

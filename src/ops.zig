@@ -140,8 +140,8 @@ fn speedOp(self: *Runner, args: Args) ExecError!?lish.Value {
     switch (value) {
         .string => |str| self.config.chars_per_sec = speed_presets.get(str) orelse
             return args.env.fail(.invalid_argument, op_speed ++ ": expected a number or a named speed preset"),
-        .int => |n| self.config.chars_per_sec = @floatFromInt(n),
-        .float => |f| self.config.chars_per_sec = f,
+        .int => |n| self.config.chars_per_sec = try zeroOrMore(args, op_speed, @floatFromInt(n)),
+        .float => |f| self.config.chars_per_sec = try zeroOrMore(args, op_speed, f),
         .list => return args.env.fail(.invalid_argument, op_speed ++ ": expected a number or a named speed preset"),
     }
     return null;
@@ -154,8 +154,8 @@ fn delayOp(self: *Runner, args: Args) ExecError!?lish.Value {
     switch (value) {
         .string => |str| self.pause_remaining = delay_presets.get(str) orelse
             return args.env.fail(.invalid_argument, op_delay ++ ": expected a number or a named delay preset"),
-        .int => |n| self.pause_remaining = @floatFromInt(n),
-        .float => |f| self.pause_remaining = f,
+        .int => |n| self.pause_remaining = try zeroOrMore(args, op_delay, @floatFromInt(n)),
+        .float => |f| self.pause_remaining = try zeroOrMore(args, op_delay, f),
         .list => return args.env.fail(.invalid_argument, op_delay ++ ": expected a number or a named delay preset"),
     }
     return null;
@@ -187,6 +187,12 @@ fn continueOp(self: *Runner, args: Args) ExecError!?lish.Value {
 fn clearOp(self: *Runner, args: Args) ExecError!?lish.Value {
     self.render_target.clear() catch return outputFailed(args, op_clear);
     return null;
+}
+
+fn zeroOrMore(args: Args, comptime op: []const u8, number: f64) ExecError!f64 {
+    // NaN fails this comparison, like a negative.
+    if (number >= 0) return number;
+    return args.env.failFmt(.invalid_argument, "'" ++ op ++ "' expects a number that is 0 or more, got {d}", .{number});
 }
 
 fn outputFailed(args: Args, comptime op: []const u8) ExecError {
