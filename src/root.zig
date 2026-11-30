@@ -30,6 +30,7 @@ pub fn dumpOps(writer: *std.Io.Writer, allocator: std.mem.Allocator) !void {
 }
 
 pub const compileSource = programme.compileSource;
+pub const compileLexed = programme.compileLexed;
 
 /// Read a file and compile it as `compileSource` does; only reading the file adds errors of its own.
 pub fn compileFile(io: std.Io, path: []const u8, allocator: std.mem.Allocator) !programme.CompileResult {

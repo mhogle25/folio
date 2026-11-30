@@ -3,9 +3,11 @@ const lish = @import("lish");
 const node_mod = @import("node.zig");
 const lexer = @import("lexer.zig");
 const parser = @import("parser.zig");
+const token_mod = @import("token.zig");
 
 const Allocator = std.mem.Allocator;
 const Script = node_mod.Script;
+const Token = token_mod.Token;
 const Node = node_mod.Node;
 
 /// A compiled `{ }` block, and where its lish text starts in the .folio source, so a mistake it makes
@@ -127,18 +129,26 @@ pub const CompileResult = union(enum) {
 /// Lex, parse and compile `source`. Every mistake in the script is a `CompileErrors` entry; the returned
 /// error is only ever out-of-memory.
 pub fn compileSource(source: []const u8, allocator: Allocator) Allocator.Error!CompileResult {
-    var errors = try CompileErrors.init(allocator, source);
-    errdefer errors.deinit();
-
     var lex_error_offset: usize = 0;
     const tokens = lexer.tokenizeReporting(source, allocator, &lex_error_offset) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => |problem| {
+            var errors = try CompileErrors.init(allocator, source);
+            errdefer errors.deinit();
             try errors.add(.{ .start = lex_error_offset, .end = lex_error_offset + 1 }, lexer.lexErrorMessage(problem));
             return .{ .err = errors };
         },
     };
     defer allocator.free(tokens);
+
+    return compileLexed(source, tokens, allocator);
+}
+
+/// Parse and compile `tokens` already lexed from `source`, so a caller that needs the tokens
+/// for its own analysis lexes the document only once.
+pub fn compileLexed(source: []const u8, tokens: []const Token, allocator: Allocator) Allocator.Error!CompileResult {
+    var errors = try CompileErrors.init(allocator, source);
+    errdefer errors.deinit();
 
     var script = try parser.parse(source, tokens, allocator, &errors);
     defer script.deinit();
@@ -218,7 +228,7 @@ const Compiler = struct {
         var i: usize = 0;
         while (i < raw.len) {
             if (raw[i] == '\\' and i + 1 < raw.len) {
-                if (escapeChar(raw[i + 1])) |character| {
+                if (lish.token.escSymToChar(raw[i + 1])) |character| {
                     try resolved.append(self.memory, character);
                 } else {
                     try self.errors.addFormatted(.{ .start = raw_start + i, .end = raw_start + i + 2 }, "unknown escape sequence: \\{c}", .{raw[i + 1]});
@@ -250,24 +260,6 @@ const Compiler = struct {
 fn placeIn(block_start: usize, block_length: usize, problem: lish.validation.ValidationError) Span {
     const problem_start = problem.start orelse return .{ .start = block_start, .end = block_start + block_length };
     return .{ .start = block_start + problem_start, .end = block_start + (problem.end orelse problem_start) };
-}
-
-fn escapeChar(symbol: u8) ?u8 {
-    return switch (symbol) {
-        'n' => '\n',
-        'r' => '\r',
-        't' => '\t',
-        'b' => 0x08,
-        'f' => 0x0C,
-        'v' => 0x0B,
-        '0' => 0x00,
-        'a' => 0x07,
-        'e' => 0x1B,
-        '\\' => '\\',
-        '"' => '"',
-        '\'' => '\'',
-        else => null,
-    };
 }
 
 test "compile plain text" {
@@ -479,7 +471,17 @@ test "compiled programme is independent from its source" {
 }
 
 fn reportFor(source: []const u8, allocator: Allocator) ![]const u8 {
-    var result = try compileSource(source, allocator);
+    return reportResult(try compileSource(source, allocator), allocator);
+}
+
+fn reportLexedFor(source: []const u8, allocator: Allocator) ![]const u8 {
+    const tokens = try lexer.tokenize(source, allocator);
+    defer allocator.free(tokens);
+    return reportResult(try compileLexed(source, tokens, allocator), allocator);
+}
+
+fn reportResult(compiled_result: CompileResult, allocator: Allocator) ![]const u8 {
+    var result = compiled_result;
     switch (result) {
         .ok => |*compiled| {
             compiled.deinit();
@@ -518,4 +520,28 @@ test "a lish mistake in a block is placed in the .folio file" {
     defer std.testing.allocator.free(report);
     try std.testing.expect(std.mem.startsWith(u8, report, "story.folio:3:"));
     try std.testing.expect(std.mem.find(u8, report, "\n  { (concat \"a\" }\n") != null);
+}
+
+test "compileLexed reports the same mistakes as compileSource" {
+    const source = "::shop\n#\"a\\q\"\n::shop\n{ (concat }\n";
+    const from_source = try reportFor(source, std.testing.allocator);
+    defer std.testing.allocator.free(from_source);
+    const from_tokens = try reportLexedFor(source, std.testing.allocator);
+    defer std.testing.allocator.free(from_tokens);
+    try std.testing.expectEqualStrings(from_source, from_tokens);
+}
+
+test "compileLexed accepts the same clean source as compileSource" {
+    const source = "::main\nHello.";
+    var result = try compileLexedFor(source, std.testing.allocator);
+    switch (result) {
+        .ok => |*compiled| compiled.deinit(),
+        .err => return error.TestUnexpectedResult,
+    }
+}
+
+fn compileLexedFor(source: []const u8, allocator: Allocator) !CompileResult {
+    const tokens = try lexer.tokenize(source, allocator);
+    defer allocator.free(tokens);
+    return compileLexed(source, tokens, allocator);
 }

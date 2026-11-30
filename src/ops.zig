@@ -32,59 +32,92 @@ const op_continue = "continue";
 const op_clear = "clear";
 const op_end = "end";
 
-// Op metadata (signature + description) lives here once, shared by the live
-// registration below (which binds each op to the runner) and the metadata-only
-// registration used by `--dump-ops`, so the dumped signatures cannot drift from
-// the real ops.
-const meta_instant = Operation.Meta{
-    .signature = .{ .params = &on_off, .returns = .none },
-    .description = "Toggle instant mode, or set it by truthiness.",
+/// Shared by the live and `--dump-ops` registrations, so their signatures can't drift.
+const OpEntry = struct {
+    name: []const u8,
+    function: fn (*Runner, Args) ExecError!?lish.Value,
+    meta: Operation.Meta,
 };
-const meta_ffwd = Operation.Meta{
-    .signature = .{ .params = &on_off, .returns = .none },
-    .description = "Toggle skip confirmation (fast-forward), or set it by truthiness.",
-};
-const meta_speed = Operation.Meta{
-    .signature = .{ .params = &.{Param{ .name = "speed", .arity = .optional, .type = LishType.oneOf(&.{.number}, speed_presets.keys()) }}, .returns = .none },
-    .description = "Set typewriter speed: chars/sec, or a named preset; no arg resets to default.",
-};
-const meta_delay = Operation.Meta{
-    .signature = .{ .params = &.{Param{ .name = "duration", .type = LishType.oneOf(&.{.number}, delay_presets.keys()) }}, .returns = .none },
-    .description = "Pause the typewriter: milliseconds, or a named preset.",
-};
-const meta_scene = Operation.Meta{
-    .signature = .{ .params = &.{Param{ .name = "name", .type = .string }}, .returns = .none },
-    .description = "Jump to a named scene.",
-};
-const meta_skip = Operation.Meta{
-    .signature = .{ .returns = .none },
-    .description = "Flush and advance to the next beat without waiting for confirm.",
-};
-const meta_continue = Operation.Meta{
-    .signature = .{ .returns = .none },
-    .description = "Flush the current beat to waiting state without advancing.",
-};
-const meta_clear = Operation.Meta{
-    .signature = .{ .returns = .none },
-    .description = "Clear the render target.",
-};
-const meta_end = Operation.Meta{
-    .signature = .{ .returns = .none },
-    .description = "Immediately end the scene, bypassing remaining beats.",
+
+const OPS = [_]OpEntry{
+    .{
+        .name = op_instant,
+        .function = instantOp,
+        .meta = .{
+            .signature = .{ .params = &on_off, .returns = .none },
+            .description = "Toggle instant mode, or set it by truthiness.",
+        },
+    },
+    .{
+        .name = op_ffwd,
+        .function = ffwdOp,
+        .meta = .{
+            .signature = .{ .params = &on_off, .returns = .none },
+            .description = "Toggle skip confirmation (fast-forward), or set it by truthiness.",
+        },
+    },
+    .{
+        .name = op_speed,
+        .function = speedOp,
+        .meta = .{
+            .signature = .{ .params = &.{Param{ .name = "speed", .arity = .optional, .type = LishType.oneOf(&.{.number}, speed_presets.keys()) }}, .returns = .none },
+            .description = "Set typewriter speed: chars/sec, or a named preset; no arg resets to default.",
+        },
+    },
+    .{
+        .name = op_delay,
+        .function = delayOp,
+        .meta = .{
+            .signature = .{ .params = &.{Param{ .name = "duration", .type = LishType.oneOf(&.{.number}, delay_presets.keys()) }}, .returns = .none },
+            .description = "Pause the typewriter: milliseconds, or a named preset.",
+        },
+    },
+    .{
+        .name = op_scene,
+        .function = sceneOp,
+        .meta = .{
+            .signature = .{ .params = &.{Param{ .name = "name", .type = .string }}, .returns = .none },
+            .description = "Jump to a named scene.",
+        },
+    },
+    .{
+        .name = op_skip,
+        .function = skipOp,
+        .meta = .{
+            .signature = .{ .returns = .none },
+            .description = "Flush and advance to the next beat without waiting for confirm.",
+        },
+    },
+    .{
+        .name = op_continue,
+        .function = continueOp,
+        .meta = .{
+            .signature = .{ .returns = .none },
+            .description = "Flush the current beat to waiting state without advancing.",
+        },
+    },
+    .{
+        .name = op_clear,
+        .function = clearOp,
+        .meta = .{
+            .signature = .{ .returns = .none },
+            .description = "Clear the render target.",
+        },
+    },
+    .{
+        .name = op_end,
+        .function = endOp,
+        .meta = .{
+            .signature = .{ .returns = .none },
+            .description = "Immediately end the scene, bypassing remaining beats.",
+        },
+    },
 };
 
 /// Register all folio runner ops into the given registry, bound to the given runner.
 pub fn registerAll(registry: *Registry, runner: *Runner, allocator: Allocator) lish.exec.RegisterOperationError!void {
     const g = registry.group(allocator, "folio");
-    try g.register(op_instant, Operation.fromBoundFn(Runner, instantOp, runner, meta_instant));
-    try g.register(op_ffwd, Operation.fromBoundFn(Runner, ffwdOp, runner, meta_ffwd));
-    try g.register(op_speed, Operation.fromBoundFn(Runner, speedOp, runner, meta_speed));
-    try g.register(op_delay, Operation.fromBoundFn(Runner, delayOp, runner, meta_delay));
-    try g.register(op_scene, Operation.fromBoundFn(Runner, sceneOp, runner, meta_scene));
-    try g.register(op_skip, Operation.fromBoundFn(Runner, skipOp, runner, meta_skip));
-    try g.register(op_continue, Operation.fromBoundFn(Runner, continueOp, runner, meta_continue));
-    try g.register(op_clear, Operation.fromBoundFn(Runner, clearOp, runner, meta_clear));
-    try g.register(op_end, Operation.fromBoundFn(Runner, endOp, runner, meta_end));
+    inline for (OPS) |op| try g.register(op.name, Operation.fromBoundFn(Runner, op.function, runner, op.meta));
 }
 
 /// Register only the metadata for folio's ops (no runner binding), so a registry
@@ -93,15 +126,7 @@ pub fn registerAll(registry: *Registry, runner: *Runner, allocator: Allocator) l
 /// no-op: these entries describe the ops, they are never executed.
 pub fn registerMetadataInto(registry: *Registry, allocator: Allocator) lish.exec.RegisterOperationError!void {
     const g = registry.group(allocator, "folio");
-    try g.register(op_instant, Operation.fromFn(metadataNoop, meta_instant));
-    try g.register(op_ffwd, Operation.fromFn(metadataNoop, meta_ffwd));
-    try g.register(op_speed, Operation.fromFn(metadataNoop, meta_speed));
-    try g.register(op_delay, Operation.fromFn(metadataNoop, meta_delay));
-    try g.register(op_scene, Operation.fromFn(metadataNoop, meta_scene));
-    try g.register(op_skip, Operation.fromFn(metadataNoop, meta_skip));
-    try g.register(op_continue, Operation.fromFn(metadataNoop, meta_continue));
-    try g.register(op_clear, Operation.fromFn(metadataNoop, meta_clear));
-    try g.register(op_end, Operation.fromFn(metadataNoop, meta_end));
+    inline for (OPS) |op| try g.register(op.name, Operation.fromFn(metadataNoop, op.meta));
 }
 
 fn metadataNoop(_: Args) ExecError!?lish.Value {
@@ -111,8 +136,8 @@ fn metadataNoop(_: Args) ExecError!?lish.Value {
 /// Toggle instant mode (0 args), or set it by truthiness (1 arg).
 fn instantOp(self: *Runner, args: Args) ExecError!?lish.Value {
     switch (args.count()) {
-        0 => self.instant_mode = !self.instant_mode,
-        1 => self.instant_mode = (try args.at(0).get()) != null,
+        0 => self.config.instant_mode = !self.config.instant_mode,
+        1 => self.config.instant_mode = (try args.at(0).get()) != null,
         else => |count| return args.env.failFmt(.arity_mismatch, "'" ++ op_instant ++ "' expects 0 or 1 arguments, got {d}", .{count}),
     }
     return null;
@@ -133,7 +158,7 @@ fn ffwdOp(self: *Runner, args: Args) ExecError!?lish.Value {
 /// With no arguments, resets to the host-configured default.
 fn speedOp(self: *Runner, args: Args) ExecError!?lish.Value {
     if (args.count() == 0) {
-        self.config.chars_per_sec = self.base_chars_per_sec;
+        self.config.chars_per_sec = self.base_config.chars_per_sec;
         return null;
     }
     const value = try args.resolveSingle(op_speed);
@@ -214,8 +239,7 @@ test "registerMetadataInto exposes exactly folio's ops" {
     defer registry.deinit(testing.allocator);
     try registerMetadataInto(&registry, testing.allocator);
 
-    // Every op registered live by registerAll must also be described here (they
-    // share the op-name consts and meta_* values), so the dump can't omit one.
+    // Both registrations walk OPS, so every op registered live is described here too.
     const names = [_][]const u8{
         op_instant, op_ffwd,     op_speed, op_delay, op_scene,
         op_skip,    op_continue, op_clear, op_end,

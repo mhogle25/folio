@@ -57,7 +57,8 @@ pub const RunnerConfig = struct {
     chars_per_sec: f64 = 60.0,
     /// If true, confirm() while emitting flushes the current section instantly.
     confirm_skips: bool = true,
-    /// If true, text nodes are emitted instantly instead of character-by-char on scene load.
+    /// If true, text nodes are emitted instantly instead of character by character; char_string and
+    /// char_lish nodes are always typed.
     instant_mode: bool = false,
 };
 
@@ -76,6 +77,8 @@ pub const Runner = struct {
     registry: *lish.Registry,
     scope: *const lish.Scope,
     render_target: RenderTarget,
+    /// Host settings, restored on each scene load; `config` is what the script changed.
+    base_config: RunnerConfig,
     config: RunnerConfig,
 
     // Allocator for lish evaluation results (reset per section)
@@ -101,15 +104,6 @@ pub const Runner = struct {
     /// Remaining delay before typewriter resumes (milliseconds). Set by the delay op.
     pause_remaining: f64,
 
-    /// When true, text nodes are emitted instantly instead of character-by-char.
-    /// char_string and char_lish nodes always use typewriter regardless of this flag.
-    instant_mode: bool,
-
-    // chars_per_sec, confirm_skips, and instant_mode from the initial config — restored on each scene load.
-    base_chars_per_sec: f64,
-    base_confirm_skips: bool,
-    base_instant_mode: bool,
-
     pub fn init(
         programme: *const Programme,
         registry: *lish.Registry,
@@ -123,6 +117,7 @@ pub const Runner = struct {
             .registry = registry,
             .scope = scope,
             .render_target = render_target,
+            .base_config = config,
             .config = config,
             .allocator = allocator,
             .eval_arena = std.heap.ArenaAllocator.init(allocator),
@@ -135,10 +130,6 @@ pub const Runner = struct {
             .char_index = 0,
             .char_timer = 0,
             .pause_remaining = 0,
-            .instant_mode = config.instant_mode,
-            .base_chars_per_sec = config.chars_per_sec,
-            .base_confirm_skips = config.confirm_skips,
-            .base_instant_mode = config.instant_mode,
         };
     }
 
@@ -155,9 +146,7 @@ pub const Runner = struct {
         self.beat_index = 0;
         self.char_timer = 0;
         self.pause_remaining = 0;
-        self.instant_mode = self.base_instant_mode;
-        self.config.chars_per_sec = self.base_chars_per_sec;
-        self.config.confirm_skips = self.base_confirm_skips;
+        self.config = self.base_config;
         if (scene.len > 0) {
             self.enterBeat();
         } else {
@@ -293,7 +282,7 @@ pub const Runner = struct {
             .lish_inline => |block| {
                 // Fires at typewriter position — immediately before the next character.
                 self.node_index += 1;
-                try self.executeSideEffect(block);
+                _ = try self.runBlock(block);
                 return true;
             },
             .lish_defer => |block| {
@@ -314,7 +303,7 @@ pub const Runner = struct {
                 return true;
             },
             .text => |str| {
-                if (self.instant_mode) {
+                if (self.config.instant_mode) {
                     try self.render_target.appendText(str);
                     self.node_index += 1;
                     return true;
@@ -360,7 +349,7 @@ pub const Runner = struct {
             const prog_node = beat[self.node_index];
             self.node_index += 1;
             switch (prog_node) {
-                .lish_inline => |block| try self.executeSideEffect(block),
+                .lish_inline => |block| _ = try self.runBlock(block),
                 .lish_defer => |block| try self.deferUnit(block),
                 .text, .char_string => |str| try self.render_target.appendText(str),
                 .instant_string => |str| try self.render_target.appendText(str),
@@ -383,7 +372,7 @@ pub const Runner = struct {
         defer pending.deinit(self.allocator);
 
         for (pending.items) |block| {
-            try self.executeSideEffect(block);
+            _ = try self.runBlock(block);
         }
 
         try self.render_target.clear();
@@ -406,37 +395,27 @@ pub const Runner = struct {
         };
     }
 
-    fn executeSideEffect(self: *Runner, block: ProgrammeBlock) RenderTarget.Error!void {
+    fn runBlock(self: *Runner, block: ProgrammeBlock) RenderTarget.Error!?lish.Value {
         var env = lish.Env{
             .registry = self.registry,
             .allocator = self.eval_arena.allocator(),
         };
         const frame = env.enterUnit(block.unit.unit_id, block.unit.site_count) catch |err| switch (err) {
-            error.OutOfMemory => return self.render_target.reportError("out of memory", null),
-        };
-        defer env.exitUnit(frame);
-        _ = block.unit.root.proc(&env, self.scope) catch |err| try self.reportFailure(&env, err, block);
-    }
-
-    fn evaluateToString(self: *Runner, block: ProgrammeBlock) RenderTarget.Error![]const u8 {
-        const eval_alloc = self.eval_arena.allocator();
-        var env = lish.Env{
-            .registry = self.registry,
-            .allocator = eval_alloc,
-        };
-        const frame = env.enterUnit(block.unit.unit_id, block.unit.site_count) catch |err| switch (err) {
             error.OutOfMemory => {
                 try self.render_target.reportError("out of memory", null);
-                return "";
+                return null;
             },
         };
         defer env.exitUnit(frame);
-        const result = block.unit.root.proc(&env, self.scope) catch |err| {
+        return block.unit.root.proc(&env, self.scope) catch |err| {
             try self.reportFailure(&env, err, block);
-            return "";
+            return null;
         };
-        const value = result orelse return "";
-        return valueToString(value, eval_alloc) catch |err| switch (err) {
+    }
+
+    fn evaluateToString(self: *Runner, block: ProgrammeBlock) RenderTarget.Error![]const u8 {
+        const value = (try self.runBlock(block)) orelse return "";
+        return valueToString(value, self.eval_arena.allocator()) catch |err| switch (err) {
             error.OutOfMemory => {
                 try self.render_target.reportError("out of memory", null);
                 return "";
@@ -693,7 +672,7 @@ test "char_string always typewriter even in instant_mode" {
     defer runner.deinit();
 
     _ = runner.loadScene("main");
-    runner.instant_mode = true;
+    runner.config.instant_mode = true;
 
     // Only one char-worth of time — should emit 'h' only
     _ = try runner.advance(1000.0);
