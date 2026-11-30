@@ -45,6 +45,7 @@ pub const FolioSession = struct {
             .runner = undefined,
             .allocator = allocator,
         };
+        errdefer self.registry.deinit(allocator);
 
         try lish.builtins.registerAll(&self.registry, allocator);
         try lish.stdlib.register(&self.registry, allocator);
@@ -89,9 +90,6 @@ pub const FolioSession = struct {
         return self.runner.getState();
     }
 };
-
-const lexer = @import("lexer.zig");
-const parser = @import("parser.zig");
 
 const FailingTarget = struct {
     fn init() FailingTarget {
@@ -141,4 +139,24 @@ test "the session passes a failed render up from advance and confirm" {
     try std.testing.expect(session.loadScene("main"));
     try std.testing.expectError(error.WriteFailed, session.advance(1000));
     try std.testing.expectError(error.WriteFailed, session.confirm());
+}
+
+test "init frees everything it built when any allocation fails" {
+    var compiled = try prog_mod.compileSource("::main\nHello.\n", std.testing.allocator);
+    defer switch (compiled) {
+        .ok => |*programme| programme.deinit(),
+        .err => |*errors| errors.deinit(),
+    };
+    var target = FailingTarget.init();
+
+    var fail_index: usize = 0;
+    while (true) : (fail_index += 1) {
+        var fail_once = lish.fail_once.FailOnceAllocator.init(std.testing.allocator, fail_index);
+        const session = FolioSession.init(&compiled.ok, target.renderTarget(), .{}, fail_once.allocator()) catch |err| {
+            try std.testing.expectEqual(error.OutOfMemory, err);
+            continue;
+        };
+        session.deinit();
+        if (!fail_once.failed) break;
+    }
 }

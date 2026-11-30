@@ -113,7 +113,7 @@ fn instantOp(self: *Runner, args: Args) ExecError!?lish.Value {
     switch (args.count()) {
         0 => self.instant_mode = !self.instant_mode,
         1 => self.instant_mode = (try args.at(0).get()) != null,
-        else => return args.env.fail(.arity_mismatch, op_instant ++ " takes 0 or 1 argument"),
+        else => |count| return args.env.failFmt(.arity_mismatch, "'" ++ op_instant ++ "' expects 0 or 1 arguments, got {d}", .{count}),
     }
     return null;
 }
@@ -123,7 +123,7 @@ fn ffwdOp(self: *Runner, args: Args) ExecError!?lish.Value {
     switch (args.count()) {
         0 => self.config.confirm_skips = !self.config.confirm_skips,
         1 => self.config.confirm_skips = (try args.at(0).get()) != null,
-        else => return args.env.fail(.arity_mismatch, op_ffwd ++ " takes 0 or 1 argument"),
+        else => |count| return args.env.failFmt(.arity_mismatch, "'" ++ op_ffwd ++ "' expects 0 or 1 arguments, got {d}", .{count}),
     }
     return null;
 }
@@ -139,10 +139,10 @@ fn speedOp(self: *Runner, args: Args) ExecError!?lish.Value {
     const value = try args.resolveSingle(op_speed);
     switch (value) {
         .string => |str| self.config.chars_per_sec = speed_presets.get(str) orelse
-            return args.env.fail(.invalid_argument, op_speed ++ ": expected a number or a named speed preset"),
+            return args.env.failFmt(.invalid_argument, "'" ++ op_speed ++ "' has no preset named '{s}'", .{str}),
         .int => |n| self.config.chars_per_sec = try zeroOrMore(args, op_speed, @floatFromInt(n)),
         .float => |f| self.config.chars_per_sec = try zeroOrMore(args, op_speed, f),
-        .list => return args.env.fail(.invalid_argument, op_speed ++ ": expected a number or a named speed preset"),
+        .list => return args.env.failFmt(.type_mismatch, "'" ++ op_speed ++ "' expects a number or a preset name, got {s}", .{value.typeName()}),
     }
     return null;
 }
@@ -153,20 +153,20 @@ fn delayOp(self: *Runner, args: Args) ExecError!?lish.Value {
     const value = try args.resolveSingle(op_delay);
     switch (value) {
         .string => |str| self.pause_remaining = delay_presets.get(str) orelse
-            return args.env.fail(.invalid_argument, op_delay ++ ": expected a number or a named delay preset"),
+            return args.env.failFmt(.invalid_argument, "'" ++ op_delay ++ "' has no preset named '{s}'", .{str}),
         .int => |n| self.pause_remaining = try zeroOrMore(args, op_delay, @floatFromInt(n)),
         .float => |f| self.pause_remaining = try zeroOrMore(args, op_delay, f),
-        .list => return args.env.fail(.invalid_argument, op_delay ++ ": expected a number or a named delay preset"),
+        .list => return args.env.failFmt(.type_mismatch, "'" ++ op_delay ++ "' expects a number or a preset name, got {s}", .{value.typeName()}),
     }
     return null;
 }
 
 /// Jump to a named scene.
 fn sceneOp(self: *Runner, args: Args) ExecError!?lish.Value {
-    var name_buf: [256]u8 = undefined;
-    const name = try (try args.single(op_scene)).resolveString(op_scene, &name_buf);
+    var name_buffer: [256]u8 = undefined;
+    const name = try (try args.single(op_scene)).resolveString(op_scene, &name_buffer);
     if (!self.loadScene(name)) {
-        return args.env.fail(.invalid_argument, op_scene ++ ": unknown scene name");
+        return args.env.failFmt(.invalid_argument, "'" ++ op_scene ++ "': no scene named '{s}'", .{name});
     }
     return null;
 }

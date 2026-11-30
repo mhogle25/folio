@@ -1414,3 +1414,32 @@ test "a compiled programme still runs after the text it was compiled from is gon
     try std.testing.expectEqualStrings("ab", target.output());
     try std.testing.expectEqual(@as(usize, 0), target.error_log.items.len);
 }
+
+test "folio's ops say what they got: the count, the preset name, the type, the scene name" {
+    const cases = [_]struct { script: []const u8, message: []const u8 }{
+        .{ .script = "::main\n{ instant 1 2 }A", .message = "'instant' expects 0 or 1 arguments, got 2" },
+        .{ .script = "::main\n{ ffwd 1 2 3 }A", .message = "'ffwd' expects 0 or 1 arguments, got 3" },
+        .{ .script = "::main\n{ speed \"turbo\" }A", .message = "'speed' has no preset named 'turbo'" },
+        .{ .script = "::main\n{ speed [1] }A", .message = "'speed' expects a number or a preset name, got list" },
+        .{ .script = "::main\n{ delay \"forever\" }A", .message = "'delay' has no preset named 'forever'" },
+        .{ .script = "::main\n{ delay [1] }A", .message = "'delay' expects a number or a preset name, got list" },
+        .{ .script = "::main\n{ scene \"shp\" }A\n::shop\nB", .message = "'scene': no scene named 'shp'" },
+    };
+    for (cases) |case| {
+        var programme = try parseAndCompile(case.script, std.testing.allocator);
+        defer programme.deinit();
+        var target = TestTarget.init(std.testing.allocator);
+        defer target.deinit();
+        var registry = lish.Registry.init(std.testing.allocator);
+        defer registry.deinit(std.testing.allocator);
+        try lish.builtins.registerAll(&registry, std.testing.allocator);
+        var runner = Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
+        defer runner.deinit();
+        try ops_mod.registerAll(&registry, &runner, std.testing.allocator);
+
+        try std.testing.expect(runner.loadScene("main"));
+        _ = try runner.advance(0);
+        try std.testing.expectEqual(@as(usize, 1), target.error_log.items.len);
+        try std.testing.expectEqualStrings(case.message, target.error_log.items[0]);
+    }
+}
