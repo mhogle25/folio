@@ -2,6 +2,7 @@ const std = @import("std");
 const lish = @import("lish");
 const folio = @import("folio");
 const terminal_mod = @import("terminal.zig");
+const diagnostics = lish.diagnostics;
 
 const USAGE = "usage: folio <script.folio> [--scene <name>] | folio --dump-ops\n";
 const DUMP_OPS_FLAG = "--dump-ops";
@@ -35,9 +36,13 @@ fn reportFailure(stderr: *std.Io.Writer, err: anyerror, stdout_failure: ?std.Io.
 }
 
 fn writeFailure(stderr: *std.Io.Writer, err: anyerror, stdout_failure: ?std.Io.File.Writer.Error) std.Io.Writer.Error!void {
-    if (err != error.WriteFailed) return writeAndFlush(stderr, "folio: {s}\n", .{@errorName(err)});
+    if (err != error.WriteFailed) return writeAndFlush(stderr, "folio: {s}\n", .{diagnostics.fileProblem(err)});
     const reason: anyerror = stdout_failure orelse err;
-    try writeAndFlush(stderr, "folio: cannot write output: {s}\n", .{@errorName(reason)});
+    try writeAndFlush(stderr, "folio: cannot write output: {s}\n", .{diagnostics.fileProblem(reason)});
+}
+
+fn writeLoadFailure(stderr: *std.Io.Writer, script_path: []const u8, err: anyerror) std.Io.Writer.Error!void {
+    try writeAndFlush(stderr, "folio: error loading \"{s}\": {s}\n", .{ script_path, diagnostics.readProblem(err, folio.FOLIO_FILE_MAX_SIZE) });
 }
 
 fn writeAndFlush(stderr: *std.Io.Writer, comptime format: []const u8, args: anytype) std.Io.Writer.Error!void {
@@ -66,15 +71,14 @@ fn play(init: std.process.Init, stdout: *std.Io.Writer, stderr: *std.Io.Writer) 
     };
 
     var compile_result = folio.compileFile(io, request.script_path, allocator) catch |err| {
-        try stderr.print("folio: error loading \"{s}\": {s}\n", .{ request.script_path, @errorName(err) });
-        try stderr.flush();
+        try writeLoadFailure(stderr, request.script_path, err);
         return FAILURE_EXIT_CODE;
     };
     var programme = switch (compile_result) {
         .ok => |compiled| compiled,
         .err => |*errors| {
             defer errors.deinit();
-            try errors.write(stderr, request.script_path, lish.diagnostics.useColor(io, init.minimal.environ, std.Io.File.stderr()));
+            try errors.write(stderr, request.script_path, diagnostics.useColor(io, init.minimal.environ, std.Io.File.stderr()));
             try stderr.flush();
             return FAILURE_EXIT_CODE;
         },
@@ -152,11 +156,25 @@ test {
     _ = terminal_mod;
 }
 
-test "a failed write is reported by the reason stdout recorded; other failures by their own name" {
+test "a script that can't be read is reported in words, with folio's own size limit" {
+    const cases = [_]struct { err: anyerror, expected: []const u8 }{
+        .{ .err = error.FileNotFound, .expected = "folio: error loading \"story.folio\": no such file\n" },
+        .{ .err = error.IsDir, .expected = "folio: error loading \"story.folio\": is a directory\n" },
+        .{ .err = error.StreamTooLong, .expected = "folio: error loading \"story.folio\": larger than the 1 MB limit\n" },
+    };
+    for (cases) |case| {
+        var buffer: [128]u8 = undefined;
+        var stderr = std.Io.Writer.fixed(&buffer);
+        try writeLoadFailure(&stderr, "story.folio", case.err);
+        try std.testing.expectEqualStrings(case.expected, stderr.buffered());
+    }
+}
+
+test "a failed write is reported by the reason stdout recorded; other failures by their own name, in words when lish has them" {
     const cases = [_]struct { err: anyerror, stdout_failure: ?std.Io.File.Writer.Error, expected: []const u8 }{
-        .{ .err = error.WriteFailed, .stdout_failure = error.NoSpaceLeft, .expected = "folio: cannot write output: NoSpaceLeft\n" },
+        .{ .err = error.WriteFailed, .stdout_failure = error.NoSpaceLeft, .expected = "folio: cannot write output: no space left on the device\n" },
         .{ .err = error.WriteFailed, .stdout_failure = null, .expected = "folio: cannot write output: WriteFailed\n" },
-        .{ .err = error.OutOfMemory, .stdout_failure = error.NoSpaceLeft, .expected = "folio: OutOfMemory\n" },
+        .{ .err = error.OutOfMemory, .stdout_failure = error.NoSpaceLeft, .expected = "folio: out of memory\n" },
     };
     for (cases) |case| {
         var buffer: [128]u8 = undefined;

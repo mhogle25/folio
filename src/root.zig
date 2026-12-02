@@ -1,6 +1,9 @@
 const std = @import("std");
 const lish = @import("lish");
 
+/// The largest script `compileFile` reads, in bytes.
+pub const FOLIO_FILE_MAX_SIZE = 1024 * 1024;
+
 pub const token = @import("token.zig");
 pub const lexer = @import("lexer.zig");
 pub const node = @import("node.zig");
@@ -29,7 +32,7 @@ pub const compileLexed = programme.compileLexed;
 
 /// Read a file and compile it as `compileSource` does; only reading the file adds errors of its own.
 pub fn compileFile(io: std.Io, path: []const u8, allocator: std.mem.Allocator) !programme.CompileResult {
-    const source = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(1024 * 1024));
+    const source = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(FOLIO_FILE_MAX_SIZE));
     defer allocator.free(source);
     return compileSource(source, allocator);
 }
@@ -43,4 +46,19 @@ test {
     _ = runner;
     _ = ops;
     _ = session;
+}
+
+test "compileFile refuses a script one byte over the size limit" {
+    const io = std.testing.io;
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+
+    const oversized = try std.testing.allocator.alloc(u8, FOLIO_FILE_MAX_SIZE + 1);
+    defer std.testing.allocator.free(oversized);
+    @memset(oversized, ' ');
+    try temporary.dir.writeFile(io, .{ .sub_path = "big.folio", .data = oversized });
+    const path = try temporary.dir.realPathFileAlloc(io, "big.folio", std.testing.allocator);
+    defer std.testing.allocator.free(path);
+
+    try std.testing.expectError(error.StreamTooLong, compileFile(io, path, std.testing.allocator));
 }

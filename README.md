@@ -134,7 +134,7 @@ your_module.addImport("folio", folio_mod);
 
 ### Compiling a Script
 
-`compileFile` and `compileSource` collapse tokenize, parse and compile into a single call. Every mistake in the script comes back at once in `.err`: an unclosed block or string, a repeated scene, text before the first scene, a missing `::main`, a bad escape, or a lish mistake inside a block. The call itself fails only when the file can't be read or memory runs out.
+`compileFile` and `compileSource` collapse tokenize, parse and compile into a single call. Every mistake in the script comes back at once in `.err`: an unclosed block or string, a repeated scene, text before the first scene, a missing `::main`, a bad escape, or a lish mistake inside a block. The call itself fails only when the file can't be read (a file over `folio.FOLIO_FILE_MAX_SIZE`, 1 MB, included) or memory runs out; `lish.diagnostics.readProblem(err, folio.FOLIO_FILE_MAX_SIZE)` puts such a failure into words, as the terminal player does.
 
 ```zig
 const folio = @import("folio");
@@ -249,7 +249,7 @@ For hosts that need full control over the registry (e.g. multiple independent ru
 const lish = @import("lish");
 const folio = @import("folio");
 
-var registry = lish.Registry{};
+var registry = lish.Registry.init(allocator);
 defer registry.deinit(allocator);
 try lish.builtins.registerAll(&registry, allocator);
 
