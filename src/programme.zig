@@ -194,7 +194,9 @@ pub fn compile(script: *const Script, allocator: Allocator, errors: *CompileErro
         for (beat) |source_node| _ = try compiler.node(source_node);
     }
 
-    return .{ .arena = arena, .source = try memory.dupe(u8, script.source), .scenes = scenes };
+    // Allocate before the arena is copied into the result: a block it adds afterwards would never be freed.
+    const source = try memory.dupe(u8, script.source);
+    return .{ .arena = arena, .source = source, .scenes = scenes };
 }
 
 const Compiler = struct {
@@ -541,4 +543,42 @@ fn compileLexedFor(source: []const u8, allocator: Allocator) !CompileResult {
     const tokens = try lexer.tokenize(source, allocator);
     defer allocator.free(tokens);
     return compileLexed(source, tokens, allocator);
+}
+
+test "a programme gives back all its memory, however long the story" {
+    var source: std.ArrayList(u8) = .empty;
+    defer source.deinit(std.testing.allocator);
+    try source.appendSlice(std.testing.allocator, "::main\n");
+
+    for (0..300) |_| {
+        try source.appendSlice(std.testing.allocator, "A line of dialogue that takes up some room.\n;;\n");
+        var result = try compileSource(source.items, std.testing.allocator);
+        switch (result) {
+            .ok => |*compiled| compiled.deinit(),
+            .err => |*errors| {
+                errors.deinit();
+                return error.TestUnexpectedResult;
+            },
+        }
+    }
+}
+
+test "a story with mistakes gives back all its memory, however much of it can never play" {
+    var source: std.ArrayList(u8) = .empty;
+    defer source.deinit(std.testing.allocator);
+    try source.appendSlice(std.testing.allocator, "::main\nHello.\n::main\n");
+
+    for (0..300) |_| {
+        try source.appendSlice(std.testing.allocator, "A line under a repeated scene, which never plays.\n;;\n");
+        const story = try std.mem.concat(std.testing.allocator, u8, &.{ source.items, "::after\nThe end.\n" });
+        defer std.testing.allocator.free(story);
+        var result = try compileSource(story, std.testing.allocator);
+        switch (result) {
+            .ok => |*compiled| {
+                compiled.deinit();
+                return error.TestUnexpectedResult;
+            },
+            .err => |*errors| errors.deinit(),
+        }
+    }
 }
