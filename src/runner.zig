@@ -196,7 +196,7 @@ pub const Runner = struct {
         }
     }
 
-    /// Drains any delay first, then types; time left over after a delay carries into typing.
+    /// Drains any delay first, then types; time left over after a delay carries into typing, and a delay set mid-frame is paid from the frame's leftover time.
     pub fn advance(self: *Runner, delta_ms: f64) RenderTarget.Error!RunnerState {
         if (self.runner_state != .emitting) return self.runner_state;
 
@@ -213,7 +213,7 @@ pub const Runner = struct {
 
         self.char_timer += remaining;
         while (try self.step()) {
-            if (self.pause_remaining > 0) break;
+            if (self.pause_remaining > 0 and self.delayOutlastsFrame()) break;
         }
 
         return self.runner_state;
@@ -290,6 +290,14 @@ pub const Runner = struct {
 
     pub fn getState(self: *const Runner) RunnerState {
         return self.runner_state;
+    }
+
+    /// Pays a delay set mid-frame from the frame's leftover time; true while some of the delay remains.
+    fn delayOutlastsFrame(self: *Runner) bool {
+        const paid = @min(self.char_timer, self.pause_remaining);
+        self.char_timer -= paid;
+        self.pause_remaining -= paid;
+        return self.pause_remaining > 0;
     }
 
     fn applyConfig(self: *Runner, config: RunnerConfig) void {
@@ -1534,6 +1542,33 @@ test "a speed change applies from the next character, and resuming after speed 0
     try runner.setSpeed(1.0);
     _ = try runner.advance(1000);
     try std.testing.expectEqualStrings("Hello  ", target.output());
+}
+
+test "a delay set mid-frame is paid from that frame's leftover time, so one long frame types what many short ones do" {
+    var programme = try parseAndCompile("::main\nHello{ delay 500 } world", std.testing.allocator);
+    defer programme.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const one_frame = try typedAfter(&programme, 1, 1500, arena.allocator());
+    const many_frames = try typedAfter(&programme, 150, 10, arena.allocator());
+    try std.testing.expectEqualStrings("Hello worl", many_frames);
+    try std.testing.expectEqualStrings(many_frames, one_frame);
+}
+
+/// What 10 characters a second types in `frames` frames of `frame_ms` each; the text goes in `memory`.
+fn typedAfter(programme: *const Programme, frames: usize, frame_ms: f64, memory: Allocator) ![]const u8 {
+    var target = TestTarget.init(std.testing.allocator);
+    defer target.deinit();
+    var registry = lish.Registry.init(std.testing.allocator);
+    defer registry.deinit(std.testing.allocator);
+    var runner = try Runner.init(programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 10 }, std.testing.allocator);
+    defer runner.deinit();
+    try ops_mod.registerAll(&registry, &runner, std.testing.allocator);
+
+    try runner.loadScene("main");
+    for (0..frames) |_| _ = try runner.advance(frame_ms);
+    return memory.dupe(u8, target.output());
 }
 
 /// Each command, run once as its op in a script and once as its Runner method.
