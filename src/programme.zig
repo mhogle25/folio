@@ -126,8 +126,7 @@ pub const CompileResult = union(enum) {
     err: CompileErrors,
 };
 
-/// Lex, parse and compile `source`. Every mistake in the script is a `CompileErrors` entry; the returned
-/// error is only ever out-of-memory.
+/// Every mistake in the script is a `CompileErrors` entry; the returned error is only ever out-of-memory.
 pub fn compileSource(source: []const u8, allocator: Allocator) Allocator.Error!CompileResult {
     var lex_error_offset: usize = 0;
     const tokens = lexer.tokenizeReporting(source, allocator, &lex_error_offset) catch |err| switch (err) {
@@ -144,8 +143,7 @@ pub fn compileSource(source: []const u8, allocator: Allocator) Allocator.Error!C
     return compileLexed(source, tokens, allocator);
 }
 
-/// Parse and compile `tokens` already lexed from `source`, so a caller that needs the tokens
-/// for its own analysis lexes the document only once.
+/// For a caller that needs the tokens itself, so the document is lexed only once.
 pub fn compileLexed(source: []const u8, tokens: []const Token, allocator: Allocator) Allocator.Error!CompileResult {
     var errors = try CompileErrors.init(allocator, source);
     errdefer errors.deinit();
@@ -163,8 +161,7 @@ pub fn compileLexed(source: []const u8, tokens: []const Token, allocator: Alloca
     return .{ .err = errors };
 }
 
-/// Compile a parsed Script, adding each bad escape and each mistake in a block's lish to `errors`. The
-/// Programme holds its own copies of everything, so the Script and its source may go once this returns.
+/// The Programme holds its own copies, so the Script and its source may go once this returns.
 pub fn compile(script: *const Script, allocator: Allocator, errors: *CompileErrors) Allocator.Error!Programme {
     var arena = std.heap.ArenaAllocator.init(allocator);
     errdefer arena.deinit();

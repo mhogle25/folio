@@ -28,7 +28,7 @@ A long pause.{ delay long } Then:
 The market. Do you know it?
 ;;
 #"You:"
-I do. Follow the main road south — you can't miss it.
+I do. Follow the main road south; you can't miss it.
 ;;
 #"Stranger:"
 #"..."

@@ -28,8 +28,7 @@ pub const FolioSession = struct {
     runner: Runner,
     allocator: Allocator,
 
-    /// Create a new session. The caller retains ownership of `programme` and
-    /// must ensure it outlives the session. Call `deinit()` when done.
+    /// The caller keeps `programme` and must keep it alive for the session; call `deinit()` when done.
     pub fn init(
         programme: *const Programme,
         render_target: RenderTarget,
@@ -52,7 +51,7 @@ pub const FolioSession = struct {
 
         try lish.loadFragments(&self.registry, allocator, config.fragments);
 
-        // runner borrows &self.registry — stable because self is heap-allocated.
+        // runner borrows &self.registry: stable because self is heap-allocated.
         self.runner = Runner.init(
             programme,
             &self.registry,
@@ -62,7 +61,7 @@ pub const FolioSession = struct {
             allocator,
         );
 
-        // ops are bound to &self.runner — also stable.
+        // ops are bound to &self.runner: also stable.
         try ops_mod.registerAll(&self.registry, &self.runner, allocator);
 
         return self;

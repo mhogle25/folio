@@ -22,14 +22,13 @@ const Current = union(enum) {
     repeated_scene,
 };
 
-/// Builds the scenes from `tokens` (lexed from `source`). A broken scene rule is added to `errors`, and
-/// the script is still returned, so every mistake can be reported at once.
+/// A broken scene rule is added to `errors` and the script is still returned, so every mistake is reported at once.
 pub fn parse(source: []const u8, tokens: []const Token, allocator: std.mem.Allocator, errors: *CompileErrors) !Script {
     var arena = std.heap.ArenaAllocator.init(allocator);
     errdefer arena.deinit();
     const memory = arena.allocator();
 
-    var scenes: std.StringHashMapUnmanaged(Scene) = .{};
+    var scenes: std.StringHashMapUnmanaged(Scene) = .empty;
     var scene_starts: std.StringHashMapUnmanaged(usize) = .empty;
     var current: Current = .before_first_scene;
     var current_beats: std.ArrayList(Beat) = .empty;
@@ -90,8 +89,6 @@ fn tokenSpan(source: []const u8, token: Token) Span {
     return .{ .start = token.start, .end = lexer.offsetOf(source, token.value) + token.value.len };
 }
 
-/// Close the current node list into a beat, trimming leading and trailing
-/// newline-only text nodes. The returned beat may be empty.
 fn closeBeatNodes(allocator: std.mem.Allocator, nodes: *std.ArrayList(Node)) !Beat {
     var start: usize = 0;
     var end: usize = nodes.items.len;
@@ -102,8 +99,8 @@ fn closeBeatNodes(allocator: std.mem.Allocator, nodes: *std.ArrayList(Node)) !Be
     return beat;
 }
 
-fn isNewlineText(n: Node) bool {
-    return switch (n) {
+fn isNewlineText(item: Node) bool {
+    return switch (item) {
         .text => |text| text.len == 1 and text[0] == tok.NEWLINE,
         else => false,
     };

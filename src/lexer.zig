@@ -28,8 +28,7 @@ pub fn tokenize(source: []const u8, allocator: std.mem.Allocator) ![]Token {
     return lexer.scan(allocator);
 }
 
-/// Like `tokenize`, but on a `LexError` sets `error_offset` to the byte offset of
-/// the offending token (tooling: a precisely-placed diagnostic).
+/// Like `tokenize`, but on a `LexError` sets `error_offset` to where the offending token starts.
 pub fn tokenizeReporting(source: []const u8, allocator: std.mem.Allocator, error_offset: *usize) ![]Token {
     var lexer = Lexer.init(source);
     return lexer.scan(allocator) catch |err| {
@@ -73,12 +72,12 @@ const Lexer = struct {
             }
 
             const start = self.pos;
-            const ch = self.source[self.pos];
+            const character = self.source[self.pos];
             self.error_offset = start;
 
             if (self.at_line_start) {
                 // // comment: consume the line (including its newline) and retry.
-                if (ch == tok.COMMENT[0] and self.peekAt(1) == tok.COMMENT[1]) {
+                if (character == tok.COMMENT[0] and self.peekAt(1) == tok.COMMENT[1]) {
                     self.pos += tok.COMMENT.len;
                     self.skipToNewline();
                     if (self.pos < self.source.len and self.source[self.pos] == tok.NEWLINE) {
@@ -87,10 +86,10 @@ const Lexer = struct {
                     self.at_line_start = true;
                     continue;
                 }
-                if (ch == tok.SCENE_SIGIL and self.peekAt(1) == tok.SCENE_SIGIL) {
+                if (character == tok.SCENE_SIGIL and self.peekAt(1) == tok.SCENE_SIGIL) {
                     return self.scanSceneDecl();
                 }
-                if (ch == tok.BEAT_SIGIL and self.peekAt(1) == tok.BEAT_SIGIL) {
+                if (character == tok.BEAT_SIGIL and self.peekAt(1) == tok.BEAT_SIGIL) {
                     self.pos += 2;
                     self.skipToNewline();
                     return Token{ .token_type = .beat_break, .value = self.source[start .. start + 2], .start = start };
@@ -99,25 +98,25 @@ const Lexer = struct {
 
             self.at_line_start = false;
 
-            if (ch == tok.NEWLINE) {
+            if (character == tok.NEWLINE) {
                 self.pos += 1;
                 self.at_line_start = true;
                 return Token{ .token_type = .text, .value = self.source[start..self.pos], .start = start };
             }
 
-            if (ch == tok.BLOCK_OPEN) {
+            if (character == tok.BLOCK_OPEN) {
                 self.pos += 1;
                 const content = try self.scanBraceContent();
                 return Token{ .token_type = .lish_inline, .value = content, .start = start };
             }
 
-            if (ch == tok.DEFER_SIGIL and self.peekAt(1) == tok.BLOCK_OPEN) {
+            if (character == tok.DEFER_SIGIL and self.peekAt(1) == tok.BLOCK_OPEN) {
                 self.pos += 2;
                 const content = try self.scanBraceContent();
                 return Token{ .token_type = .lish_defer, .value = content, .start = start };
             }
 
-            if (ch == tok.INSTANT_SIGIL) {
+            if (character == tok.INSTANT_SIGIL) {
                 if (self.peekAt(1) == tok.QUOTE_DOUBLE or self.peekAt(1) == tok.QUOTE_SINGLE) {
                     const quote = self.source[self.pos + 1];
                     self.pos += 2;
@@ -131,7 +130,7 @@ const Lexer = struct {
                 }
             }
 
-            if (ch == tok.CHAR_SIGIL) {
+            if (character == tok.CHAR_SIGIL) {
                 if (self.peekAt(1) == tok.QUOTE_DOUBLE or self.peekAt(1) == tok.QUOTE_SINGLE) {
                     const quote = self.source[self.pos + 1];
                     self.pos += 2;
@@ -190,7 +189,7 @@ const Lexer = struct {
     // string, comment, or nested `{...}`.
     //
     // The boundary logic lives in lish (`lish.findExpressionBoundary`), so
-    // folio no longer mirrors lish's string/comment rules — when lish gains a
+    // folio no longer mirrors lish's string/comment rules: when lish gains a
     // new lexical form, the shared function learns it once and every embedder
     // follows. lish's scanner corpus pins that function to lish's lexer.
     fn scanBraceContent(self: *Lexer) LexError![]const u8 {
@@ -220,15 +219,15 @@ const Lexer = struct {
     }
 
     fn peekAt(self: *Lexer, offset: usize) ?u8 {
-        const idx = self.pos + offset;
-        if (idx >= self.source.len) return null;
-        return self.source[idx];
+        const index = self.pos + offset;
+        if (index >= self.source.len) return null;
+        return self.source[index];
     }
 
     fn skipSpaces(self: *Lexer) void {
         while (self.pos < self.source.len) {
-            const ch = self.source[self.pos];
-            if (ch != ' ' and ch != '\t' and ch != '\r') break;
+            const character = self.source[self.pos];
+            if (character != ' ' and character != '\t' and character != '\r') break;
             self.pos += 1;
         }
     }
@@ -453,8 +452,8 @@ test "comment between beats produces no blank line" {
     defer std.testing.allocator.free(tokens);
     // scene_decl, text("Hello."), newline, beat_break, text("World."), newline, eof
     var found_comment_text = false;
-    for (tokens) |t| {
-        if (t.token_type == .text and std.mem.startsWith(u8, t.value, "//")) {
+    for (tokens) |token| {
+        if (token.token_type == .text and std.mem.startsWith(u8, token.value, "//")) {
             found_comment_text = true;
         }
     }

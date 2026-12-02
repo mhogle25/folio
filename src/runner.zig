@@ -72,7 +72,7 @@ pub const RunnerState = enum {
 };
 
 pub const Runner = struct {
-    // Consumer-provided (borrowed — must outlive the Runner)
+    // Consumer-provided (borrowed: must outlive the Runner)
     programme: *const Programme,
     registry: *lish.Registry,
     scope: *const lish.Scope,
@@ -85,7 +85,7 @@ pub const Runner = struct {
     allocator: Allocator,
     eval_arena: std.heap.ArenaAllocator,
 
-    // Commands deferred with %{ } — fired in order when the player confirms.
+    // Commands deferred with %{ }: fired in order when the player confirms.
     deferred_queue: std.ArrayList(ProgrammeBlock),
 
     // Position
@@ -138,8 +138,7 @@ pub const Runner = struct {
         self.eval_arena.deinit();
     }
 
-    /// Load a scene by name. Returns false if the scene does not exist.
-    /// Resets all runner state and begins emission from the first beat.
+    /// Resets the runner's state and starts at the first beat; false when there's no such scene.
     pub fn loadScene(self: *Runner, name: []const u8) bool {
         const scene = self.programme.getScene(name) orelse return false;
         self.scene = scene;
@@ -155,9 +154,7 @@ pub const Runner = struct {
         return true;
     }
 
-    /// Advance the runner by delta_ms milliseconds. Drains any active delay
-    /// first, then emits characters. Surplus time after a delay expires carries
-    /// over into character emission. Returns the current state after advancement.
+    /// Drains any delay first, then types; time left over after a delay carries into typing.
     pub fn advance(self: *Runner, delta_ms: f64) RenderTarget.Error!RunnerState {
         if (self.runner_state != .emitting) return self.runner_state;
 
@@ -183,11 +180,7 @@ pub const Runner = struct {
         return self.runner_state;
     }
 
-    /// Handle player confirmation. Context-sensitive:
-    ///   emitting + confirm_skips: flush current beat instantly → waiting
-    ///   emitting + !confirm_skips: no effect
-    ///   waiting: advance to next beat (or done)
-    ///   done: no effect
+    /// Flushes a typing beat when `confirm_skips` is on; on a waiting beat, moves to the next one (or done).
     pub fn confirm(self: *Runner) RenderTarget.Error!void {
         switch (self.runner_state) {
             .emitting => if (self.config.confirm_skips) try self.flushBeat(),
@@ -196,21 +189,18 @@ pub const Runner = struct {
         }
     }
 
-    /// Flush the current beat instantly without advancing. Transitions to waiting.
-    /// Intended for use by the continue op.
+    /// Flushes the current beat and waits, without advancing (the `continue` op).
     pub fn continueBeat(self: *Runner) RenderTarget.Error!void {
         try self.flushBeat();
     }
 
-    /// Flush the current beat instantly and immediately advance to the next.
-    /// Intended for use by the skip op.
+    /// Flushes the current beat and advances to the next (the `skip` op).
     pub fn skipBeat(self: *Runner) RenderTarget.Error!void {
         try self.flushBeat();
         try self.advanceBeat();
     }
 
-    /// Immediately end the scene regardless of remaining beats.
-    /// Intended for use by the end op.
+    /// Ends the scene now, whatever beats remain (the `end` op).
     pub fn endScene(self: *Runner) void {
         self.runner_state = .done;
     }
@@ -239,9 +229,8 @@ pub const Runner = struct {
         self.runner_state = .emitting;
     }
 
-    /// Process one step of the runner. Returns true if more processing may
-    /// be possible this frame, false if we should stop (timer exhausted or done).
     fn step(self: *Runner, ms_per_char: f64) RenderTarget.Error!bool {
+        // True while there may be more to do this frame.
         if (self.runner_state != .emitting) return false;
 
         // If we have pending chars in the current text node, try to drip one.
@@ -263,11 +252,8 @@ pub const Runner = struct {
         return self.loadNode();
     }
 
-    /// Load and process the node at the current node_index.
-    /// Free nodes (instant, void) are consumed immediately and return true.
-    /// Char nodes set current_text and return true (to drip on next step).
-    /// Returns false when the section is exhausted (sets state to waiting).
     fn loadNode(self: *Runner) RenderTarget.Error!bool {
+        // Free nodes run at once and a text node is set up to type; false once the beat has no nodes left.
         const beat = self.currentBeat() orelse {
             self.runner_state = .waiting;
             return false;
@@ -280,41 +266,41 @@ pub const Runner = struct {
 
         switch (beat[self.node_index]) {
             .lish_inline => |block| {
-                // Fires at typewriter position — immediately before the next character.
+                // Fires at typewriter position: immediately before the next character.
                 self.node_index += 1;
                 _ = try self.runBlock(block);
                 return true;
             },
             .lish_defer => |block| {
-                // Queued for confirm time — fires when the player advances.
+                // Queued for confirm time: fires when the player advances.
                 self.node_index += 1;
                 try self.deferUnit(block);
                 return true;
             },
-            .instant_string => |str| {
-                try self.render_target.appendText(str);
+            .instant_string => |text| {
+                try self.render_target.appendText(text);
                 self.node_index += 1;
                 return true;
             },
             .instant_lish => |block| {
-                const str = try self.evaluateToString(block);
-                if (str.len > 0) try self.render_target.appendText(str);
+                const text = try self.evaluateToString(block);
+                if (text.len > 0) try self.render_target.appendText(text);
                 self.node_index += 1;
                 return true;
             },
-            .text => |str| {
+            .text => |text| {
                 if (self.config.instant_mode) {
-                    try self.render_target.appendText(str);
+                    try self.render_target.appendText(text);
                     self.node_index += 1;
                     return true;
                 }
-                self.current_text = str;
+                self.current_text = text;
                 self.char_index = 0;
                 return true;
             },
-            .char_string => |str| {
+            .char_string => |text| {
                 // Always char-by-char regardless of instant_mode.
-                self.current_text = str;
+                self.current_text = text;
                 self.char_index = 0;
                 return true;
             },
@@ -327,7 +313,6 @@ pub const Runner = struct {
         }
     }
 
-    /// Flush all remaining content in the current beat instantly.
     fn flushBeat(self: *Runner) RenderTarget.Error!void {
         const beat = self.currentBeat() orelse {
             self.runner_state = .waiting;
@@ -351,11 +336,11 @@ pub const Runner = struct {
             switch (prog_node) {
                 .lish_inline => |block| _ = try self.runBlock(block),
                 .lish_defer => |block| try self.deferUnit(block),
-                .text, .char_string => |str| try self.render_target.appendText(str),
-                .instant_string => |str| try self.render_target.appendText(str),
+                .text, .char_string => |text| try self.render_target.appendText(text),
+                .instant_string => |text| try self.render_target.appendText(text),
                 .char_lish, .instant_lish => |block| {
-                    const str = try self.evaluateToString(block);
-                    if (str.len > 0) try self.render_target.appendText(str);
+                    const text = try self.evaluateToString(block);
+                    if (text.len > 0) try self.render_target.appendText(text);
                 },
             }
         }
@@ -457,18 +442,16 @@ fn characterAt(text: []const u8, index: usize) []const u8 {
 
 fn valueToString(value: lish.Value, allocator: Allocator) Allocator.Error![]const u8 {
     return switch (value) {
-        .string => |str| str,
-        .int => |n| allocator.print("{}", .{n}),
-        .float => |f| allocator.print("{d}", .{f}),
+        .string => |text| text,
+        .int => |integer| allocator.print("{}", .{integer}),
+        .float => |float| allocator.print("{d}", .{float}),
         .list => |items| listToText(items, allocator),
     };
 }
 
-/// Join every non-list leaf under `items` with single spaces, in order.
-/// Walks with an index-frame stack, so nesting depth is unbounded (no native
-/// recursion to overflow).
 fn listToText(items: []const ?lish.Value, allocator: Allocator) Allocator.Error![]const u8 {
-    var buf: std.ArrayList(u8) = .empty;
+    // A stack of frames instead of recursion, so any nesting depth is safe.
+    var buffer: std.ArrayList(u8) = .empty;
 
     var stack: std.ArrayList(TextFrame) = .empty;
     defer stack.deinit(allocator);
@@ -487,18 +470,18 @@ fn listToText(items: []const ?lish.Value, allocator: Allocator) Allocator.Error!
         };
         frame.index += 1;
 
-        if (frame.emitted_any) try buf.append(allocator, ' ');
+        if (frame.emitted_any) try buffer.append(allocator, ' ');
         frame.emitted_any = true;
 
         // Appending may grow the stack and move `frame`; it is not read again
         // this iteration.
         switch (item) {
             .list => |nested| try stack.append(allocator, .{ .items = nested }),
-            else => try buf.appendSlice(allocator, try valueToString(item, allocator)),
+            else => try buffer.appendSlice(allocator, try valueToString(item, allocator)),
         }
     }
 
-    return buf.items;
+    return buffer.items;
 }
 
 const TextFrame = struct {
@@ -525,7 +508,7 @@ const TestTarget = struct {
     allocator: Allocator,
     buffer: std.ArrayList(u8),
     clears: usize,
-    /// Slices into the runner's eval arena — valid as long as the runner is alive.
+    /// Slices into the runner's eval arena: valid as long as the runner is alive.
     error_log: std.ArrayList([]const u8),
     error_locations: std.ArrayList(?Location),
 
@@ -554,24 +537,24 @@ const TestTarget = struct {
         .reportError = reportError,
     };
 
-    fn appendChar(ctx: *anyopaque, character: []const u8) RenderTarget.Error!void {
-        const self: *TestTarget = @ptrCast(@alignCast(ctx));
+    fn appendChar(context: *anyopaque, character: []const u8) RenderTarget.Error!void {
+        const self: *TestTarget = @ptrCast(@alignCast(context));
         self.buffer.appendSlice(self.allocator, character) catch return error.WriteFailed;
     }
 
-    fn appendText(ctx: *anyopaque, text: []const u8) RenderTarget.Error!void {
-        const self: *TestTarget = @ptrCast(@alignCast(ctx));
+    fn appendText(context: *anyopaque, text: []const u8) RenderTarget.Error!void {
+        const self: *TestTarget = @ptrCast(@alignCast(context));
         self.buffer.appendSlice(self.allocator, text) catch return error.WriteFailed;
     }
 
-    fn clear(ctx: *anyopaque) RenderTarget.Error!void {
-        const self: *TestTarget = @ptrCast(@alignCast(ctx));
+    fn clear(context: *anyopaque) RenderTarget.Error!void {
+        const self: *TestTarget = @ptrCast(@alignCast(context));
         self.buffer.clearRetainingCapacity();
         self.clears += 1;
     }
 
-    fn reportError(ctx: *anyopaque, message: []const u8, location: ?Location) RenderTarget.Error!void {
-        const self: *TestTarget = @ptrCast(@alignCast(ctx));
+    fn reportError(context: *anyopaque, message: []const u8, location: ?Location) RenderTarget.Error!void {
+        const self: *TestTarget = @ptrCast(@alignCast(context));
         self.error_log.append(self.allocator, message) catch return error.WriteFailed;
         self.error_locations.append(self.allocator, location) catch return error.WriteFailed;
     }
@@ -602,7 +585,7 @@ test "advance emits text character by character" {
 
     var registry = lish.Registry.init(std.testing.allocator);
     defer registry.deinit(std.testing.allocator);
-    // 1 char per second → ms_per_char = 1000ms; advance(1000) emits exactly 1 char
+    // 1 char per second, so ms_per_char = 1000ms; advance(1000) emits exactly 1 char
     var runner = Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
     defer runner.deinit();
 
@@ -647,7 +630,7 @@ test "instant_string emits all at once" {
 
     var registry = lish.Registry.init(std.testing.allocator);
     defer registry.deinit(std.testing.allocator);
-    // Very slow typewriter — instant_string should bypass it entirely
+    // Very slow typewriter: instant_string should bypass it entirely
     var runner = Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 0.001 }, std.testing.allocator);
     defer runner.deinit();
 
@@ -674,7 +657,7 @@ test "char_string always typewriter even in instant_mode" {
     _ = runner.loadScene("main");
     runner.config.instant_mode = true;
 
-    // Only one char-worth of time — should emit 'h' only
+    // Only one char-worth of time: should emit 'h' only
     _ = try runner.advance(1000.0);
     try std.testing.expectEqualStrings("h", target.output());
     try std.testing.expectEqual(RunnerState.emitting, runner.getState());
@@ -729,7 +712,7 @@ test "confirm with confirm_skips flushes remaining text" {
     _ = try runner.advance(1000.0);
     try std.testing.expectEqualStrings("h", target.output());
 
-    // Confirm while still emitting — should flush rest
+    // Confirm while still emitting: should flush rest
     try runner.confirm();
     try std.testing.expectEqualStrings("hello", target.output());
     try std.testing.expectEqual(RunnerState.waiting, runner.getState());
@@ -791,7 +774,7 @@ const FireCounter = struct {
 
 test "lish_inline fires between preceding and following text" {
     // Beat: text("A"), lish_inline(ping), text("B")
-    // After 'A' is emitted, ping fires and 'B' is loaded — but not yet emitted.
+    // After 'A' is emitted, ping fires and 'B' is loaded, but not yet emitted.
     var prog = try parseAndCompile("::main\nA{ ping }B", std.testing.allocator);
     defer prog.deinit();
 
@@ -824,7 +807,7 @@ test "lish_inline fires between preceding and following text" {
 }
 
 test "lish_inline at beat end fires when waiting state begins" {
-    // Beat: text("A"), lish_inline(ping) — inline is the last node
+    // Beat: text("A"), lish_inline(ping): inline is the last node
     var prog = try parseAndCompile("::main\nA{ ping }", std.testing.allocator);
     defer prog.deinit();
 
@@ -850,7 +833,7 @@ test "lish_inline at beat end fires when waiting state begins" {
 }
 
 test "lish_defer does not fire during advance, fires on confirm" {
-    // Beat: text("AB"), lish_defer(ping) — deferred should be silent until confirm
+    // Beat: text("AB"), lish_defer(ping): deferred should be silent until confirm
     var prog = try parseAndCompile("::main\nAB%{ ping }", std.testing.allocator);
     defer prog.deinit();
 
@@ -882,7 +865,7 @@ test "lish_defer does not fire during advance, fires on confirm" {
 }
 
 test "lish_defer fires in declaration order" {
-    // Two deferred pings — both fire on confirm, first then second
+    // Two deferred pings: both fire on confirm, first then second
     var prog = try parseAndCompile("::main\n%{ ping }%{ ping }", std.testing.allocator);
     defer prog.deinit();
 
@@ -911,7 +894,7 @@ test "lish_defer fires in declaration order" {
 }
 
 test "lish_inline runtime error is reported" {
-    // 'unknown' is not registered — should produce a runtime error
+    // 'unknown' is not registered: should produce a runtime error
     var prog = try parseAndCompile("::main\nA{ unknown }B", std.testing.allocator);
     defer prog.deinit();
 
@@ -943,7 +926,7 @@ test "lish_defer runtime error is reported on confirm" {
     _ = runner.loadScene("main");
 
     _ = try runner.advance(1_000_000.0);
-    // No errors yet — deferred has not fired
+    // No errors yet: deferred has not fired
     try std.testing.expectEqual(@as(usize, 0), target.error_log.items.len);
     try std.testing.expectEqual(RunnerState.waiting, runner.getState());
 
@@ -1055,7 +1038,7 @@ test "loadScene resets confirm_skips to configured default" {
 
     _ = runner.loadScene("main");
     _ = try runner.advance(1_000_000.0);
-    // ffwd $none ran — confirm_skips should now be false
+    // ffwd $none ran: confirm_skips should now be false
     try std.testing.expect(!runner.config.confirm_skips);
 
     // Loading a new scene resets to the configured default (true)

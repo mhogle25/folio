@@ -114,26 +114,21 @@ const OPS = [_]OpEntry{
     },
 };
 
-/// Register all folio runner ops into the given registry, bound to the given runner.
 pub fn registerAll(registry: *Registry, runner: *Runner, allocator: Allocator) lish.exec.RegisterOperationError!void {
-    const g = registry.group(allocator, "folio");
-    inline for (OPS) |op| try g.register(op.name, Operation.fromBoundFn(Runner, op.function, runner, op.meta));
+    const group = registry.group(allocator, "folio");
+    inline for (OPS) |op| try group.register(op.name, Operation.fromBoundFn(Runner, op.function, runner, op.meta));
 }
 
-/// Register only the metadata for folio's ops (no runner binding), so a registry
-/// can describe folio's vocabulary without standing up a live session. Used by
-/// `--dump-ops` to expose folio ops to editor tooling. The registered call is a
-/// no-op: these entries describe the ops, they are never executed.
+/// The ops' metadata only, never run: describes folio's vocabulary without a live session (`--dump-ops`).
 pub fn registerMetadataInto(registry: *Registry, allocator: Allocator) lish.exec.RegisterOperationError!void {
-    const g = registry.group(allocator, "folio");
-    inline for (OPS) |op| try g.register(op.name, Operation.fromFn(metadataNoop, op.meta));
+    const group = registry.group(allocator, "folio");
+    inline for (OPS) |op| try group.register(op.name, Operation.fromFn(metadataNoop, op.meta));
 }
 
 fn metadataNoop(_: Args) ExecError!?lish.Value {
     return null;
 }
 
-/// Toggle instant mode (0 args), or set it by truthiness (1 arg).
 fn instantOp(self: *Runner, args: Args) ExecError!?lish.Value {
     switch (args.count()) {
         0 => self.config.instant_mode = !self.config.instant_mode,
@@ -143,7 +138,6 @@ fn instantOp(self: *Runner, args: Args) ExecError!?lish.Value {
     return null;
 }
 
-/// Toggle confirm_skips (0 args), or set it by truthiness (1 arg).
 fn ffwdOp(self: *Runner, args: Args) ExecError!?lish.Value {
     switch (args.count()) {
         0 => self.config.confirm_skips = !self.config.confirm_skips,
@@ -153,9 +147,6 @@ fn ffwdOp(self: *Runner, args: Args) ExecError!?lish.Value {
     return null;
 }
 
-/// Set the typewriter speed. Accepts a number (chars/sec) or one of:
-///   "slow" = 30, "normal" = 60, "fast" = 120
-/// With no arguments, resets to the host-configured default.
 fn speedOp(self: *Runner, args: Args) ExecError!?lish.Value {
     if (args.count() == 0) {
         self.config.chars_per_sec = self.base_config.chars_per_sec;
@@ -163,30 +154,27 @@ fn speedOp(self: *Runner, args: Args) ExecError!?lish.Value {
     }
     const value = try args.resolveSingle(SPEED_ID);
     switch (value) {
-        .string => |str| self.config.chars_per_sec = speed_presets.get(str) orelse
-            return args.env.failFmt(.invalid_argument, "'" ++ SPEED_ID ++ "' has no preset named '{s}'", .{str}),
-        .int => |n| self.config.chars_per_sec = try zeroOrMore(args, SPEED_ID, @floatFromInt(n)),
-        .float => |f| self.config.chars_per_sec = try zeroOrMore(args, SPEED_ID, f),
+        .string => |text| self.config.chars_per_sec = speed_presets.get(text) orelse
+            return args.env.failFmt(.invalid_argument, "'" ++ SPEED_ID ++ "' has no preset named '{s}'", .{text}),
+        .int => |integer| self.config.chars_per_sec = try zeroOrMore(args, SPEED_ID, @floatFromInt(integer)),
+        .float => |float| self.config.chars_per_sec = try zeroOrMore(args, SPEED_ID, float),
         .list => return args.env.failFmt(.type_mismatch, "'" ++ SPEED_ID ++ "' expects a number or a preset name, got {s}", .{value.typeName()}),
     }
     return null;
 }
 
-/// Pause the typewriter for a duration. Accepts a number (milliseconds) or one of:
-///   "short" = 250, "medium" = 500, "long" = 1000
 fn delayOp(self: *Runner, args: Args) ExecError!?lish.Value {
     const value = try args.resolveSingle(DELAY_ID);
     switch (value) {
-        .string => |str| self.pause_remaining = delay_presets.get(str) orelse
-            return args.env.failFmt(.invalid_argument, "'" ++ DELAY_ID ++ "' has no preset named '{s}'", .{str}),
-        .int => |n| self.pause_remaining = try zeroOrMore(args, DELAY_ID, @floatFromInt(n)),
-        .float => |f| self.pause_remaining = try zeroOrMore(args, DELAY_ID, f),
+        .string => |text| self.pause_remaining = delay_presets.get(text) orelse
+            return args.env.failFmt(.invalid_argument, "'" ++ DELAY_ID ++ "' has no preset named '{s}'", .{text}),
+        .int => |integer| self.pause_remaining = try zeroOrMore(args, DELAY_ID, @floatFromInt(integer)),
+        .float => |float| self.pause_remaining = try zeroOrMore(args, DELAY_ID, float),
         .list => return args.env.failFmt(.type_mismatch, "'" ++ DELAY_ID ++ "' expects a number or a preset name, got {s}", .{value.typeName()}),
     }
     return null;
 }
 
-/// Jump to a named scene.
 fn sceneOp(self: *Runner, args: Args) ExecError!?lish.Value {
     var name_buffer: [256]u8 = undefined;
     const name = try (try args.single(SCENE_ID)).resolveString(SCENE_ID, &name_buffer);
@@ -196,19 +184,16 @@ fn sceneOp(self: *Runner, args: Args) ExecError!?lish.Value {
     return null;
 }
 
-/// Flush and immediately advance to the next beat without waiting for confirm.
 fn skipOp(self: *Runner, args: Args) ExecError!?lish.Value {
     self.skipBeat() catch return outputFailed(args, SKIP_ID);
     return null;
 }
 
-/// Flush the current beat to waiting state without advancing.
 fn continueOp(self: *Runner, args: Args) ExecError!?lish.Value {
     self.continueBeat() catch return outputFailed(args, CONTINUE_ID);
     return null;
 }
 
-/// Clear the render target.
 fn clearOp(self: *Runner, args: Args) ExecError!?lish.Value {
     self.render_target.clear() catch return outputFailed(args, CLEAR_ID);
     return null;
@@ -225,7 +210,6 @@ fn outputFailed(args: Args, comptime op: []const u8) ExecError {
     return args.env.fail(.internal, "'" ++ op ++ "' couldn't write its output");
 }
 
-/// Immediately end the scene, bypassing any remaining beats.
 fn endOp(self: *Runner, args: Args) ExecError!?lish.Value {
     _ = args;
     self.endScene();
@@ -248,8 +232,8 @@ test "registerMetadataInto exposes exactly folio's ops" {
 
     // And no extras: exactly these folio-category ops, nothing stray.
     var folio_count: usize = 0;
-    var it = registry.operationIterator();
-    while (it.next()) |entry| {
+    var iterator = registry.operationIterator();
+    while (iterator.next()) |entry| {
         if (entry.value_ptr.category) |category| {
             if (std.mem.eql(u8, category, "folio")) folio_count += 1;
         }

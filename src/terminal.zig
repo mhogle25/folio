@@ -25,11 +25,11 @@ fn sigintHandler(_: posix.SIG) callconv(.c) void {
     std.process.exit(130);
 }
 
-fn writeFromSignalHandler(fd: posix.fd_t, bytes: []const u8) void {
+fn writeFromSignalHandler(file_descriptor: posix.fd_t, bytes: []const u8) void {
     // A signal handler has no std.Io to write with, so it writes to the file descriptor directly.
     var remaining = bytes;
     while (remaining.len > 0) {
-        const result = posix.system.write(fd, remaining.ptr, remaining.len);
+        const result = posix.system.write(file_descriptor, remaining.ptr, remaining.len);
         switch (posix.errno(result)) {
             .SUCCESS => remaining = remaining[@intCast(result)..],
             .INTR => continue,
@@ -42,12 +42,12 @@ pub fn enableRawMode() posix.TermiosSetError!posix.termios {
     const original = try posix.tcgetattr(posix.STDIN_FILENO);
     global_original_termios = original;
 
-    const act = posix.Sigaction{
+    const action = posix.Sigaction{
         .handler = .{ .handler = &sigintHandler },
         .mask = posix.sigemptyset(),
         .flags = 0,
     };
-    posix.sigaction(posix.SIG.INT, &act, null);
+    posix.sigaction(posix.SIG.INT, &action, null);
 
     var raw = original;
     raw.iflag.ICRNL = false;
@@ -157,13 +157,13 @@ pub fn runLoop(io: std.Io, folio_session: *folio.FolioSession, writer: *std.Io.W
             continue;
         }
 
-        var fds = [1]posix.pollfd{.{
+        var poll_descriptors = [1]posix.pollfd{.{
             .fd = posix.STDIN_FILENO,
             .events = posix.POLL.IN,
             .revents = 0,
         }};
-        _ = try posix.poll(&fds, POLL_TIMEOUT_MS);
-        if (fds[0].revents & posix.POLL.IN == 0) continue;
+        _ = try posix.poll(&poll_descriptors, POLL_TIMEOUT_MS);
+        if (poll_descriptors[0].revents & posix.POLL.IN == 0) continue;
 
         var byte: u8 = undefined;
         const count = try posix.read(posix.STDIN_FILENO, (&byte)[0..1]);

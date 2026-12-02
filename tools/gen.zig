@@ -38,8 +38,6 @@ const Constant = struct {
     value: i128,
 };
 
-/// Every integer `pub const` of `token.zig` whose value is a printable
-/// character, in source-declaration order.
 fn collectCharacters() []const Constant {
     comptime {
         var out: []const Constant = &.{};
@@ -64,8 +62,8 @@ const characters = collectCharacters();
 fn longestName() comptime_int {
     comptime {
         var max = 0;
-        for (characters) |c| {
-            if (c.name.len > max) max = c.name.len;
+        for (characters) |character| {
+            if (character.name.len > max) max = character.name.len;
         }
         return max;
     }
@@ -80,7 +78,7 @@ fn jsValue(comptime value: i128) []const u8 {
     return switch (@as(u8, @intCast(value))) {
         '\'' => "\"'\"",
         '\\' => "'\\\\'",
-        else => |ch| std.fmt.comptimePrint("'{c}'", .{ch}),
+        else => |character| std.fmt.comptimePrint("'{c}'", .{character}),
     };
 }
 
@@ -88,7 +86,7 @@ fn cValue(comptime value: i128) []const u8 {
     return switch (@as(u8, @intCast(value))) {
         '\'' => "'\\''",
         '\\' => "'\\\\'",
-        else => |ch| std.fmt.comptimePrint("'{c}'", .{ch}),
+        else => |character| std.fmt.comptimePrint("'{c}'", .{character}),
     };
 }
 
@@ -96,8 +94,8 @@ fn buildJs() []const u8 {
     comptime {
         const width = longestName();
         var out: []const u8 = HEADER ++ "\nmodule.exports = {\n    // Structural source characters.\n";
-        for (characters) |c| {
-            out = out ++ "    " ++ c.name ++ ":" ++ padding(c.name, width) ++ jsValue(c.value) ++ ",\n";
+        for (characters) |character| {
+            out = out ++ "    " ++ character.name ++ ":" ++ padding(character.name, width) ++ jsValue(character.value) ++ ",\n";
         }
         return out ++ "};\n";
     }
@@ -115,9 +113,9 @@ fn buildC() []const u8 {
             \\// Structural source characters.
             \\
         ;
-        for (characters) |c| {
-            const name = prefix ++ c.name;
-            out = out ++ "#define " ++ name ++ padding(name, width) ++ cValue(c.value) ++ "\n";
+        for (characters) |character| {
+            const name = prefix ++ character.name;
+            out = out ++ "#define " ++ name ++ padding(name, width) ++ cValue(character.value) ++ "\n";
         }
         return out ++ "\n#endif\n";
     }
@@ -126,32 +124,39 @@ fn buildC() []const u8 {
 const js_content = buildJs();
 const c_content = buildC();
 
+const STDERR_BUFFER_BYTES = 256;
+const STDOUT_BUFFER_BYTES = 256;
+
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
 
-    var stderr_writer = std.Io.File.stderr().writer(io, &.{});
+    var stderr_buffer: [STDERR_BUFFER_BYTES]u8 = undefined;
+    var stderr_writer = std.Io.File.stderr().writer(io, &stderr_buffer);
     const stderr = &stderr_writer.interface;
 
-    var arg_iter = init.minimal.args.iterate();
-    _ = arg_iter.next(); // skip argv[0]
-    const out_dir = arg_iter.next() orelse {
+    var arguments = init.minimal.args.iterate();
+    _ = arguments.next(); // skip argv[0]
+    const output_directory = arguments.next() orelse {
         try stderr.writeAll("usage: gen <output-directory>\n");
+        try stderr.flush();
         return error.MissingOutputDirectory;
     };
 
-    const cwd = std.Io.Dir.cwd();
-    try cwd.createDirPath(io, out_dir);
+    const working_directory = std.Io.Dir.cwd();
+    try working_directory.createDirPath(io, output_directory);
 
-    try writeInto(io, cwd, out_dir, "constants.js", js_content);
-    try writeInto(io, cwd, out_dir, "constants.h", c_content);
+    try writeInto(io, working_directory, output_directory, "constants.js", js_content);
+    try writeInto(io, working_directory, output_directory, "constants.h", c_content);
 
-    var stdout_writer = std.Io.File.stdout().writer(io, &.{});
+    var stdout_buffer: [STDOUT_BUFFER_BYTES]u8 = undefined;
+    var stdout_writer = std.Io.File.stdout().writer(io, &stdout_buffer);
     const stdout = &stdout_writer.interface;
-    try stdout.print("gen: wrote constants.js, constants.h to {s}\n", .{out_dir});
+    try stdout.print("gen: wrote constants.js, constants.h to {s}\n", .{output_directory});
+    try stdout.flush();
 }
 
-fn writeInto(io: std.Io, dir: std.Io.Dir, out_dir: []const u8, name: []const u8, data: []const u8) !void {
-    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const path = try std.mem.print(&path_buf, "{s}/{s}", .{ out_dir, name });
-    try dir.writeFile(io, .{ .sub_path = path, .data = data });
+fn writeInto(io: std.Io, directory: std.Io.Dir, output_directory: []const u8, name: []const u8, data: []const u8) !void {
+    var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path = try std.mem.print(&path_buffer, "{s}/{s}", .{ output_directory, name });
+    try directory.writeFile(io, .{ .sub_path = path, .data = data });
 }

@@ -6,7 +6,7 @@ Built on [lish](https://github.com/mhogle25/lish).
 
 ## Script Syntax
 
-A folio script is a collection of named **scenes**, each composed of **beats**. A beat is one page of content — the player sees it, confirms, and moves on.
+A folio script is a collection of named **scenes**, each composed of **beats**. A beat is one page of content: the player sees it, confirms, and moves on.
 
 ### Scenes and Beats
 
@@ -32,7 +32,7 @@ This is a different scene.
 
 ### Comments
 
-Lines beginning with `//` are comments and are ignored entirely — they produce no output and no blank line:
+Lines beginning with `//` are comments and are ignored entirely: they produce no output and no blank line:
 
 ```
 ::main
@@ -91,13 +91,13 @@ The stranger pulls out a crumpled map.
 The market. Do you know it?
 ;;
 #"You:"
-Follow the main road south — you can't miss it.
+Follow the main road south; you can't miss it.
 ;;
 The stranger folds the map and walks away.%{ scene market }
 ;;
 
 ::market
-#{ concat "The market is " "loud and bright" } — a stark contrast to the cold square.
+#{ concat "The market is " "loud and bright" }, a stark contrast to the cold square.
 ;;
 ```
 
@@ -214,7 +214,7 @@ const MyTarget = struct {
     }
 };
 
-// 2. Create session — builtins and folio ops registered automatically
+// 2. Create session: builtins and folio ops registered automatically
 var my_target = MyTarget{};
 const session = try folio.FolioSession.init(&prog, my_target.renderTarget(), .{}, allocator);
 defer session.deinit();
@@ -272,21 +272,21 @@ _ = runner.loadScene("main");
 
 ```
 loadScene()
-     │
-     ▼
-┌──────────┐◄──────────────────────────────┐
-│ emitting │     confirm() (next beat)     │
-└──────────┘                               │
-     │ advance() — beat fully emitted      │
-     ▼                                     │
-┌─────────┐  confirm() (more beats)        │
-│ waiting │─────────────────────────────── ┘
-└─────────┘
-     │ confirm() (last beat)
-     ▼
-  ┌──────┐
-  │ done │
-  └──────┘
+     |
+     v
++----------+<------------------------------+
+| emitting |     confirm() (next beat)     |
++----------+                               |
+     | advance(): beat fully emitted       |
+     v                                     |
++---------+  confirm() (more beats)        |
+| waiting |--------------------------------+
++---------+
+     | confirm() (last beat)
+     v
+  +------+
+  | done |
+  +------+
 ```
 
 - `advance(delta_ms)` drives the typewriter each frame. When the beat is fully emitted, the runner transitions to `waiting`.
@@ -329,7 +329,7 @@ pub const RunnerConfig = struct {
 | `clear` | 0 | Clear the render target |
 | `end` | 0 | Immediately end the scene, bypassing any remaining beats |
 
-These map directly to runner behavior — no game-specific rendering logic is included.
+These map directly to runner behavior: no game-specific rendering logic is included.
 
 ## Scope Integration
 
@@ -375,7 +375,7 @@ zig build run -- demo.folio --scene market
 | Space / Enter | Advance beat (or skip typewriter if still emitting) |
 | `q` / Ctrl+C | Quit |
 
-The terminal player prints `---` between beats and shows a `▶` prompt when waiting for input.
+The terminal player prints `---` between beats and shows a play-arrow prompt (U+25B6) when waiting for input.
 
 ## Building
 
@@ -391,15 +391,15 @@ zig build
 
 | File | Purpose |
 |------|---------|
-| `root.zig` | Public API — re-exports, `compileSource`, `compileFile` |
+| `root.zig` | Public API: re-exports, `compileSource`, `compileFile` |
 | `token.zig` | Token types and syntax constants |
-| `lexer.zig` | Tokenizer — converts folio source to tokens |
+| `lexer.zig` | Tokenizer: converts folio source to tokens |
 | `node.zig` | AST node types: `Script`, `Scene`, `Beat`, `Node` |
 | `parser.zig` | Converts token stream into a `Script` |
 | `programme.zig` | Compiles a `Script` into an executable `Programme` |
 | `runner.zig` | Drives a `Programme` via `RenderTarget`; typewriter, beats, deferred ops |
 | `ops.zig` | folio built-in lish operations (instant, ffwd, speed, delay, scene, skip, continue, clear, end) |
-| `session.zig` | `FolioSession` — heap-allocated session owning registry and runner |
+| `session.zig` | `FolioSession`: heap-allocated session owning registry and runner |
 | `main.zig` | Terminal player entry point |
 
 ## License
