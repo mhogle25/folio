@@ -9,7 +9,6 @@ const Programme = prog_mod.Programme;
 const RenderTarget = runner_mod.RenderTarget;
 const Runner = runner_mod.Runner;
 const RunnerConfig = runner_mod.RunnerConfig;
-const RunnerState = runner_mod.RunnerState;
 
 pub const FolioSessionConfig = struct {
     /// Extra registry fragments to load after builtins (e.g. host-defined ops).
@@ -52,7 +51,7 @@ pub const FolioSession = struct {
         try lish.loadFragments(&self.registry, allocator, config.fragments);
 
         // runner borrows &self.registry: stable because self is heap-allocated.
-        self.runner = Runner.init(
+        self.runner = try Runner.init(
             programme,
             &self.registry,
             config.scope,
@@ -71,22 +70,6 @@ pub const FolioSession = struct {
         self.runner.deinit();
         self.registry.deinit(self.allocator);
         self.allocator.destroy(self);
-    }
-
-    pub fn loadScene(self: *FolioSession, name: []const u8) bool {
-        return self.runner.loadScene(name);
-    }
-
-    pub fn advance(self: *FolioSession, delta_ms: f64) RenderTarget.Error!RunnerState {
-        return self.runner.advance(delta_ms);
-    }
-
-    pub fn confirm(self: *FolioSession) RenderTarget.Error!void {
-        return self.runner.confirm();
-    }
-
-    pub fn getState(self: *const FolioSession) RunnerState {
-        return self.runner.getState();
     }
 };
 
@@ -123,7 +106,7 @@ const FailingTarget = struct {
     }
 };
 
-test "the session passes a failed render up from advance and confirm" {
+test "the session's runner passes a failed render up from advance and confirm" {
     var compiled = try prog_mod.compileSource("::main\nHello.\n", std.testing.allocator);
     defer switch (compiled) {
         .ok => |*programme| programme.deinit(),
@@ -135,9 +118,9 @@ test "the session passes a failed render up from advance and confirm" {
     const session = try FolioSession.init(programme, target.renderTarget(), .{}, std.testing.allocator);
     defer session.deinit();
 
-    try std.testing.expect(session.loadScene("main"));
-    try std.testing.expectError(error.WriteFailed, session.advance(1000));
-    try std.testing.expectError(error.WriteFailed, session.confirm());
+    try session.runner.loadScene("main");
+    try std.testing.expectError(error.WriteFailed, session.runner.advance(1000));
+    try std.testing.expectError(error.WriteFailed, session.runner.confirm());
 }
 
 test "init frees everything it built when any allocation fails" {

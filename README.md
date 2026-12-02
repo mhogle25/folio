@@ -169,7 +169,7 @@ var compile_result = try folio.compileSource(source_text, allocator);
 
 ### Session Integration
 
-`FolioSession` is the primary integration point. It owns the registry and runner, registers all built-in ops automatically, and exposes a simple frame-driven API.
+`FolioSession` is the primary integration point. It owns the registry and runner and registers all built-in ops automatically; the game drives playback through `session.runner`.
 
 ```zig
 const folio = @import("folio");
@@ -219,15 +219,15 @@ var my_target = MyTarget{};
 const session = try folio.FolioSession.init(&prog, my_target.renderTarget(), .{}, allocator);
 defer session.deinit();
 
-// 3. Load a scene and drive the loop
-_ = session.loadScene("main");
+// 3. Load a scene (error.UnknownScene if there's none) and drive the loop
+try session.runner.loadScene("main");
 
 // Call advance() every frame with elapsed time in milliseconds; a failed render is returned
-const state = try session.advance(delta_ms);
+const state = try session.runner.advance(delta_ms);
 
 // When state is .waiting, show a prompt and wait for the player
 if (state == .waiting) {
-    try session.confirm();
+    try session.runner.confirm();
 }
 ```
 
@@ -254,7 +254,7 @@ defer registry.deinit(allocator);
 try lish.builtins.registerAll(&registry, allocator);
 
 var my_target = MyTarget{};
-var runner = folio.runner.Runner.init(
+var runner = try folio.runner.Runner.init(
     &prog,
     &registry,
     &lish.Scope.EMPTY,
@@ -265,7 +265,7 @@ var runner = folio.runner.Runner.init(
 defer runner.deinit();
 
 try folio.ops.registerAll(&registry, &runner, allocator);
-_ = runner.loadScene("main");
+try runner.loadScene("main");
 ```
 
 ### Runner State Machine
@@ -292,7 +292,7 @@ loadScene()
 - `advance(delta_ms)` drives the typewriter each frame. When the beat is fully emitted, the runner transitions to `waiting`.
 - `confirm()` in `waiting` loops back to `emitting` if more beats remain, or transitions to `done` on the last beat.
 - `confirm()` in `emitting` (when `confirm_skips` is true) flushes the current beat instantly and transitions to `waiting`.
-- The `end` op transitions to `done` immediately from any state.
+- `endScene()` (the `end` op) transitions to `done` immediately from any state.
 
 | State | Meaning |
 |-------|---------|
@@ -302,15 +302,39 @@ loadScene()
 
 ### RunnerConfig
 
+The lasting settings: `Runner.init` takes them, `setConfig` replaces them, and every scene load restores them. `Runner.init` and `setConfig` return `error.InvalidSpeed` for a speed below 0 or NaN.
+
 ```zig
 pub const RunnerConfig = struct {
-    /// Characters emitted per second during typewriter effect. Default: 60.0
-    chars_per_sec: f64 = 60.0,
+    /// Characters emitted per second during typewriter effect; 0 pauses typing. Default: 60.0
+    chars_per_sec: f64 = SpeedPreset.normal.charactersPerSecond(),
     /// If true, confirm() while emitting flushes the current beat instantly. Default: true
     confirm_skips: bool = true,
     /// If true, text nodes are emitted instantly on scene load. Default: false
     instant_mode: bool = false,
 };
+```
+
+### Commands from the host
+
+Every command a script can run is also a `Runner` method, so a game can run it from its own code: a speed slider in a settings menu, a skip button. A command means the same whoever runs it, so a speed, instant-mode or fast-forward change lasts until the next scene loads.
+
+| Script | Runner method |
+|---|---|
+| `{ speed 30 }`, `{ speed fast }` | `setSpeed(30)`, `setSpeed(SpeedPreset.fast.charactersPerSecond())`; `error.InvalidSpeed` below 0 or for NaN |
+| `{ speed }` | `resetSpeed()`, back to the lasting speed |
+| `{ delay 500 }`, `{ delay short }` | `delay(500)`, `delay(DelayPreset.short.milliseconds())`; `error.InvalidDelay` below 0 or for NaN |
+| `{ instant }`, `{ instant 1 }` | `setInstantMode(on)` |
+| `{ ffwd }`, `{ ffwd $none }` | `setConfirmSkips(on)` |
+| `{ scene "market" }` | `loadScene("market")`; `error.UnknownScene` when there's no such scene |
+| `{ skip }`, `{ continue }`, `{ clear }`, `{ end }` | `skipBeat()`, `continueBeat()`, `clear()`, `endScene()` |
+
+`speed()`, `instantMode()` and `confirmSkips()` read the current settings, for a game's own menus. A speed change applies from the next character.
+
+```zig
+// A settings menu's slider, and a "fast" button
+try session.runner.setSpeed(slider_characters_per_second);
+try session.runner.setSpeed(folio.runner.SpeedPreset.fast.charactersPerSecond());
 ```
 
 ## Built-in Ops
@@ -329,7 +353,7 @@ pub const RunnerConfig = struct {
 | `clear` | 0 | Clear the render target |
 | `end` | 0 | Immediately end the scene, bypassing any remaining beats |
 
-These map directly to runner behavior: no game-specific rendering logic is included.
+Each op calls the Runner method for its command (see [Commands from the host](#commands-from-the-host)): no game-specific rendering logic is included.
 
 ## Scope Integration
 
@@ -345,7 +369,7 @@ try scope.setValue(allocator, "playerName", .{ .string = "Aiden" });
 const greet_expr = ...; // lish.exec.Expression
 try scope.setExpression(allocator, "greeting", greet_expr);
 
-var runner = Runner.init(&prog, &registry, &scope, target, .{}, allocator);
+var runner = try Runner.init(&prog, &registry, &scope, target, .{}, allocator);
 ```
 
 In the script:

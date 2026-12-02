@@ -136,23 +136,23 @@ pub fn runLoop(io: std.Io, folio_session: *folio.FolioSession, writer: *std.Io.W
     var last = std.Io.Timestamp.now(io, .awake);
     var waiting_prompt_shown = false;
 
-    while (folio_session.getState() != .done) {
+    while (folio_session.runner.getState() != .done) {
         const now = std.Io.Timestamp.now(io, .awake);
         const delta_ns = last.durationTo(now).nanoseconds;
         last = now;
         const delta_ms = @as(f64, @floatFromInt(delta_ns)) / 1_000_000.0;
-        _ = try folio_session.advance(delta_ms);
+        _ = try folio_session.runner.advance(delta_ms);
 
-        if (folio_session.getState() == .waiting and !waiting_prompt_shown) {
+        if (folio_session.runner.getState() == .waiting and !waiting_prompt_shown) {
             try writer.writeAll(WAITING_PROMPT);
             try writer.flush();
             waiting_prompt_shown = true;
         }
 
         if (!is_terminal) {
-            if (folio_session.getState() == .waiting) {
+            if (folio_session.runner.getState() == .waiting) {
                 waiting_prompt_shown = false;
-                try folio_session.confirm();
+                try folio_session.runner.confirm();
             }
             continue;
         }
@@ -171,8 +171,8 @@ pub fn runLoop(io: std.Io, folio_session: *folio.FolioSession, writer: *std.Io.W
 
         switch (byte) {
             KEY_ENTER, KEY_SPACE => {
-                if (folio_session.getState() == .waiting) waiting_prompt_shown = false;
-                try folio_session.confirm();
+                if (folio_session.runner.getState() == .waiting) waiting_prompt_shown = false;
+                try folio_session.runner.confirm();
             },
             KEY_QUIT, KEY_CTRL_C => break,
             else => {},

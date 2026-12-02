@@ -9,6 +9,36 @@ const ProgrammeBeat = prog_mod.ProgrammeBeat;
 const ProgrammeNode = prog_mod.ProgrammeNode;
 const ProgrammeBlock = prog_mod.ProgrammeBlock;
 
+/// The typewriter speeds a script names (`{ speed fast }`); a game uses them as `setSpeed(SpeedPreset.fast.charactersPerSecond())`.
+pub const SpeedPreset = enum {
+    slow,
+    normal,
+    fast,
+
+    pub fn charactersPerSecond(preset: SpeedPreset) f64 {
+        return switch (preset) {
+            .slow => 30,
+            .normal => 60,
+            .fast => 120,
+        };
+    }
+};
+
+/// The pauses a script names (`{ delay short }`); a game uses them as `delay(DelayPreset.short.milliseconds())`.
+pub const DelayPreset = enum {
+    short,
+    medium,
+    long,
+
+    pub fn milliseconds(preset: DelayPreset) f64 {
+        return switch (preset) {
+            .short => 250,
+            .medium => 500,
+            .long => 1000,
+        };
+    }
+};
+
 /// A place in the .folio source, both counted from 1; the column counts characters.
 pub const Location = struct {
     line: usize,
@@ -52,9 +82,10 @@ pub const RenderTarget = struct {
     }
 };
 
+/// The lasting settings: each scene load restores them, so a command that changes one lasts until the next scene.
 pub const RunnerConfig = struct {
-    /// Characters emitted per second during typewriter effect.
-    chars_per_sec: f64 = 60.0,
+    /// Characters emitted per second during typewriter effect; 0 or more, where 0 pauses typing.
+    chars_per_sec: f64 = SpeedPreset.normal.charactersPerSecond(),
     /// If true, confirm() while emitting flushes the current section instantly.
     confirm_skips: bool = true,
     /// If true, text nodes are emitted instantly instead of character by character; char_string and
@@ -77,7 +108,7 @@ pub const Runner = struct {
     registry: *lish.Registry,
     scope: *const lish.Scope,
     render_target: RenderTarget,
-    /// Host settings, restored on each scene load; `config` is what the script changed.
+    /// The lasting settings, restored on each scene load; `config` is what commands changed since.
     base_config: RunnerConfig,
     config: RunnerConfig,
 
@@ -100,10 +131,13 @@ pub const Runner = struct {
 
     // Accumulated time since last character emission (milliseconds)
     char_timer: f64,
+    /// From `config.chars_per_sec`, kept current by every change to it (infinite at speed 0).
+    milliseconds_per_character: f64,
 
-    /// Remaining delay before typewriter resumes (milliseconds). Set by the delay op.
+    /// Remaining delay before typewriter resumes (milliseconds). Set by `delay`.
     pause_remaining: f64,
 
+    /// `config.chars_per_sec` must be 0 or more.
     pub fn init(
         programme: *const Programme,
         registry: *lish.Registry,
@@ -111,7 +145,8 @@ pub const Runner = struct {
         render_target: RenderTarget,
         config: RunnerConfig,
         allocator: Allocator,
-    ) Runner {
+    ) error{InvalidSpeed}!Runner {
+        try checkConfig(config);
         return .{
             .programme = programme,
             .registry = registry,
@@ -129,6 +164,7 @@ pub const Runner = struct {
             .current_text = "",
             .char_index = 0,
             .char_timer = 0,
+            .milliseconds_per_character = millisecondsPerCharacter(config.chars_per_sec),
             .pause_remaining = 0,
         };
     }
@@ -138,20 +174,26 @@ pub const Runner = struct {
         self.eval_arena.deinit();
     }
 
-    /// Resets the runner's state and starts at the first beat; false when there's no such scene.
-    pub fn loadScene(self: *Runner, name: []const u8) bool {
-        const scene = self.programme.getScene(name) orelse return false;
+    /// Replaces the lasting settings and applies them now.
+    pub fn setConfig(self: *Runner, config: RunnerConfig) error{InvalidSpeed}!void {
+        try checkConfig(config);
+        self.base_config = config;
+        self.applyConfig(config);
+    }
+
+    /// Resets the runner's state, restores the lasting settings and starts at the first beat (the `scene` op).
+    pub fn loadScene(self: *Runner, name: []const u8) error{UnknownScene}!void {
+        const scene = self.programme.getScene(name) orelse return error.UnknownScene;
         self.scene = scene;
         self.beat_index = 0;
         self.char_timer = 0;
         self.pause_remaining = 0;
-        self.config = self.base_config;
+        self.applyConfig(self.base_config);
         if (scene.len > 0) {
             self.enterBeat();
         } else {
             self.runner_state = .done;
         }
-        return true;
     }
 
     /// Drains any delay first, then types; time left over after a delay carries into typing.
@@ -169,11 +211,8 @@ pub const Runner = struct {
             self.pause_remaining = 0;
         }
 
-        // Speed 0 is a pause: time spent in it isn't owed once the speed comes back.
-        if (self.config.chars_per_sec > 0) self.char_timer += remaining;
-        const ms_per_char = 1000.0 / self.config.chars_per_sec;
-
-        while (try self.step(ms_per_char)) {
+        self.char_timer += remaining;
+        while (try self.step()) {
             if (self.pause_remaining > 0) break;
         }
 
@@ -200,13 +239,67 @@ pub const Runner = struct {
         try self.advanceBeat();
     }
 
+    /// Clears the render target (the `clear` op).
+    pub fn clear(self: *Runner) RenderTarget.Error!void {
+        try self.render_target.clear();
+    }
+
     /// Ends the scene now, whatever beats remain (the `end` op).
     pub fn endScene(self: *Runner) void {
         self.runner_state = .done;
     }
 
+    /// Typing speed from the next character until the next scene (the `speed` op); 0 pauses typing.
+    pub fn setSpeed(self: *Runner, characters_per_second: f64) error{InvalidSpeed}!void {
+        if (!isZeroOrMore(characters_per_second)) return error.InvalidSpeed;
+        self.applySpeed(characters_per_second);
+    }
+
+    /// Back to the lasting speed (`{ speed }` with nothing after it).
+    pub fn resetSpeed(self: *Runner) void {
+        self.applySpeed(self.base_config.chars_per_sec);
+    }
+
+    pub fn speed(self: *const Runner) f64 {
+        return self.config.chars_per_sec;
+    }
+
+    /// Holds the typewriter for `milliseconds`, in place of any delay still running (the `delay` op).
+    pub fn delay(self: *Runner, milliseconds: f64) error{InvalidDelay}!void {
+        if (!isZeroOrMore(milliseconds)) return error.InvalidDelay;
+        self.pause_remaining = milliseconds;
+    }
+
+    /// Until the next scene (the `instant` op).
+    pub fn setInstantMode(self: *Runner, on: bool) void {
+        self.config.instant_mode = on;
+    }
+
+    pub fn instantMode(self: *const Runner) bool {
+        return self.config.instant_mode;
+    }
+
+    /// Until the next scene (the `ffwd` op).
+    pub fn setConfirmSkips(self: *Runner, on: bool) void {
+        self.config.confirm_skips = on;
+    }
+
+    pub fn confirmSkips(self: *const Runner) bool {
+        return self.config.confirm_skips;
+    }
+
     pub fn getState(self: *const Runner) RunnerState {
         return self.runner_state;
+    }
+
+    fn applyConfig(self: *Runner, config: RunnerConfig) void {
+        self.config = config;
+        self.applySpeed(config.chars_per_sec);
+    }
+
+    fn applySpeed(self: *Runner, characters_per_second: f64) void {
+        self.config.chars_per_sec = characters_per_second;
+        self.milliseconds_per_character = millisecondsPerCharacter(characters_per_second);
     }
 
     fn currentBeat(self: *const Runner) ?ProgrammeBeat {
@@ -229,18 +322,23 @@ pub const Runner = struct {
         self.runner_state = .emitting;
     }
 
-    fn step(self: *Runner, ms_per_char: f64) RenderTarget.Error!bool {
+    fn step(self: *Runner) RenderTarget.Error!bool {
         // True while there may be more to do this frame.
         if (self.runner_state != .emitting) return false;
 
         // If we have pending chars in the current text node, try to drip one.
         if (self.current_text.len > 0) {
             if (self.char_index < self.current_text.len) {
-                if (self.char_timer < ms_per_char) return false;
+                // Read for every character, so a speed change applies from the next one.
+                if (self.char_timer < self.milliseconds_per_character) {
+                    // Speed 0 is a pause: time spent in it isn't owed once the speed comes back.
+                    if (self.config.chars_per_sec == 0) self.char_timer = 0;
+                    return false;
+                }
                 const character = characterAt(self.current_text, self.char_index);
                 try self.render_target.appendChar(character);
                 self.char_index += character.len;
-                self.char_timer -= ms_per_char;
+                self.char_timer -= self.milliseconds_per_character;
                 return true;
             }
             // Current text node exhausted; advance to the next node.
@@ -424,6 +522,19 @@ pub const Runner = struct {
     }
 };
 
+fn millisecondsPerCharacter(characters_per_second: f64) f64 {
+    return 1000.0 / characters_per_second;
+}
+
+fn checkConfig(config: RunnerConfig) error{InvalidSpeed}!void {
+    if (!isZeroOrMore(config.chars_per_sec)) return error.InvalidSpeed;
+}
+
+fn isZeroOrMore(number: f64) bool {
+    // NaN fails this comparison, like a negative; infinity passes.
+    return number >= 0;
+}
+
 fn failureOffset(block: ProgrammeBlock, problem: lish.exec.RuntimeErr) usize {
     // A place inside a macro's own text isn't in the .folio file, so the block stands in for it.
     if (problem.macro != null) return block.start;
@@ -560,7 +671,7 @@ const TestTarget = struct {
     }
 };
 
-test "loadScene returns false for unknown scene" {
+test "loadScene refuses an unknown scene and leaves the runner as it was" {
     var prog = try parseAndCompile("::main\nHello.", std.testing.allocator);
     defer prog.deinit();
 
@@ -569,10 +680,10 @@ test "loadScene returns false for unknown scene" {
 
     var registry = lish.Registry.init(std.testing.allocator);
     defer registry.deinit(std.testing.allocator);
-    var runner = Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{}, std.testing.allocator);
+    var runner = try Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{}, std.testing.allocator);
     defer runner.deinit();
 
-    try std.testing.expect(!runner.loadScene("unknown"));
+    try std.testing.expectError(error.UnknownScene, runner.loadScene("unknown"));
     try std.testing.expectEqual(RunnerState.done, runner.getState());
 }
 
@@ -586,10 +697,10 @@ test "advance emits text character by character" {
     var registry = lish.Registry.init(std.testing.allocator);
     defer registry.deinit(std.testing.allocator);
     // 1 char per second, so ms_per_char = 1000ms; advance(1000) emits exactly 1 char
-    var runner = Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
+    var runner = try Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
     defer runner.deinit();
 
-    _ = runner.loadScene("main");
+    try runner.loadScene("main");
 
     _ = try runner.advance(1000.0);
     try std.testing.expectEqualStrings("h", target.output());
@@ -610,10 +721,10 @@ test "advance completes section and enters waiting state" {
 
     var registry = lish.Registry.init(std.testing.allocator);
     defer registry.deinit(std.testing.allocator);
-    var runner = Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
+    var runner = try Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
     defer runner.deinit();
 
-    _ = runner.loadScene("main");
+    try runner.loadScene("main");
 
     // "hi" = 2 chars; 2000ms covers both
     const state = runner.advance(2000.0);
@@ -631,10 +742,10 @@ test "instant_string emits all at once" {
     var registry = lish.Registry.init(std.testing.allocator);
     defer registry.deinit(std.testing.allocator);
     // Very slow typewriter: instant_string should bypass it entirely
-    var runner = Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 0.001 }, std.testing.allocator);
+    var runner = try Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 0.001 }, std.testing.allocator);
     defer runner.deinit();
 
-    _ = runner.loadScene("main");
+    try runner.loadScene("main");
     _ = try runner.advance(1.0);
 
     // Instant string appears even though timer hasn't budged enough for chars
@@ -651,11 +762,11 @@ test "char_string always typewriter even in instant_mode" {
 
     var registry = lish.Registry.init(std.testing.allocator);
     defer registry.deinit(std.testing.allocator);
-    var runner = Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
+    var runner = try Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
     defer runner.deinit();
 
-    _ = runner.loadScene("main");
-    runner.config.instant_mode = true;
+    try runner.loadScene("main");
+    runner.setInstantMode(true);
 
     // Only one char-worth of time: should emit 'h' only
     _ = try runner.advance(1000.0);
@@ -678,10 +789,10 @@ test "confirm advances to next section and clears" {
 
     var registry = lish.Registry.init(std.testing.allocator);
     defer registry.deinit(std.testing.allocator);
-    var runner = Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
+    var runner = try Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
     defer runner.deinit();
 
-    _ = runner.loadScene("main");
+    try runner.loadScene("main");
 
     // Finish section 1
     _ = try runner.advance(1_000_000.0);
@@ -703,10 +814,10 @@ test "confirm with confirm_skips flushes remaining text" {
 
     var registry = lish.Registry.init(std.testing.allocator);
     defer registry.deinit(std.testing.allocator);
-    var runner = Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0, .confirm_skips = true }, std.testing.allocator);
+    var runner = try Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0, .confirm_skips = true }, std.testing.allocator);
     defer runner.deinit();
 
-    _ = runner.loadScene("main");
+    try runner.loadScene("main");
 
     // Emit only 'h'
     _ = try runner.advance(1000.0);
@@ -727,10 +838,10 @@ test "confirm without confirm_skips does not flush" {
 
     var registry = lish.Registry.init(std.testing.allocator);
     defer registry.deinit(std.testing.allocator);
-    var runner = Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0, .confirm_skips = false }, std.testing.allocator);
+    var runner = try Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0, .confirm_skips = false }, std.testing.allocator);
     defer runner.deinit();
 
-    _ = runner.loadScene("main");
+    try runner.loadScene("main");
 
     _ = try runner.advance(1000.0);
     try std.testing.expectEqualStrings("h", target.output());
@@ -750,10 +861,10 @@ test "last section confirm results in done" {
 
     var registry = lish.Registry.init(std.testing.allocator);
     defer registry.deinit(std.testing.allocator);
-    var runner = Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{}, std.testing.allocator);
+    var runner = try Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{}, std.testing.allocator);
     defer runner.deinit();
 
-    _ = runner.loadScene("main");
+    try runner.loadScene("main");
     _ = try runner.advance(1_000_000.0);
     try std.testing.expectEqual(RunnerState.waiting, runner.getState());
 
@@ -790,9 +901,9 @@ test "lish_inline fires between preceding and following text" {
         lish.Operation.fromBoundFn(FireCounter, FireCounter.inc, &counter, .{ .signature = .{ .returns = .none }, .description = "Test op: count how many times it fires." }),
     );
 
-    var runner = Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
+    var runner = try Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
     defer runner.deinit();
-    _ = runner.loadScene("main");
+    try runner.loadScene("main");
 
     // 500ms: timer building, nothing emitted yet
     _ = try runner.advance(500.0);
@@ -823,9 +934,9 @@ test "lish_inline at beat end fires when waiting state begins" {
         lish.Operation.fromBoundFn(FireCounter, FireCounter.inc, &counter, .{ .signature = .{ .returns = .none }, .description = "Test op: count how many times it fires." }),
     );
 
-    var runner = Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
+    var runner = try Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
     defer runner.deinit();
-    _ = runner.loadScene("main");
+    try runner.loadScene("main");
 
     _ = try runner.advance(1_000_000.0);
     try std.testing.expectEqual(@as(usize, 1), counter.count);
@@ -849,9 +960,9 @@ test "lish_defer does not fire during advance, fires on confirm" {
         lish.Operation.fromBoundFn(FireCounter, FireCounter.inc, &counter, .{ .signature = .{ .returns = .none }, .description = "Test op: count how many times it fires." }),
     );
 
-    var runner = Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
+    var runner = try Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
     defer runner.deinit();
-    _ = runner.loadScene("main");
+    try runner.loadScene("main");
 
     _ = try runner.advance(1_000_000.0);
     try std.testing.expectEqualStrings("AB", target.output());
@@ -881,9 +992,9 @@ test "lish_defer fires in declaration order" {
         lish.Operation.fromBoundFn(FireCounter, FireCounter.inc, &counter, .{ .signature = .{ .returns = .none }, .description = "Test op: count how many times it fires." }),
     );
 
-    var runner = Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{}, std.testing.allocator);
+    var runner = try Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{}, std.testing.allocator);
     defer runner.deinit();
-    _ = runner.loadScene("main");
+    try runner.loadScene("main");
 
     _ = try runner.advance(1_000_000.0);
     try std.testing.expectEqual(RunnerState.waiting, runner.getState());
@@ -903,9 +1014,9 @@ test "lish_inline runtime error is reported" {
 
     var registry = lish.Registry.init(std.testing.allocator);
     defer registry.deinit(std.testing.allocator);
-    var runner = Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{}, std.testing.allocator);
+    var runner = try Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{}, std.testing.allocator);
     defer runner.deinit();
-    _ = runner.loadScene("main");
+    try runner.loadScene("main");
 
     _ = try runner.advance(1_000_000.0);
 
@@ -921,9 +1032,9 @@ test "lish_defer runtime error is reported on confirm" {
 
     var registry = lish.Registry.init(std.testing.allocator);
     defer registry.deinit(std.testing.allocator);
-    var runner = Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{}, std.testing.allocator);
+    var runner = try Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{}, std.testing.allocator);
     defer runner.deinit();
-    _ = runner.loadScene("main");
+    try runner.loadScene("main");
 
     _ = try runner.advance(1_000_000.0);
     // No errors yet: deferred has not fired
@@ -943,9 +1054,9 @@ test "instant_lish runtime error is reported and output is empty" {
 
     var registry = lish.Registry.init(std.testing.allocator);
     defer registry.deinit(std.testing.allocator);
-    var runner = Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{}, std.testing.allocator);
+    var runner = try Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{}, std.testing.allocator);
     defer runner.deinit();
-    _ = runner.loadScene("main");
+    try runner.loadScene("main");
 
     _ = try runner.advance(1_000_000.0);
 
@@ -966,15 +1077,15 @@ test "ffwd with no args toggles confirm_skips" {
     var registry = lish.Registry.init(std.testing.allocator);
     defer registry.deinit(std.testing.allocator);
 
-    var runner = Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .confirm_skips = true }, std.testing.allocator);
+    var runner = try Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .confirm_skips = true }, std.testing.allocator);
     defer runner.deinit();
     try ops_mod.registerAll(&registry, &runner, std.testing.allocator);
 
-    _ = runner.loadScene("main");
-    try std.testing.expect(runner.config.confirm_skips);
+    try runner.loadScene("main");
+    try std.testing.expect(runner.confirmSkips());
 
     _ = try runner.advance(1_000_000.0);
-    try std.testing.expect(!runner.config.confirm_skips);
+    try std.testing.expect(!runner.confirmSkips());
 }
 
 test "ffwd with $none disables confirm_skips" {
@@ -987,13 +1098,13 @@ test "ffwd with $none disables confirm_skips" {
 
     var prog = try parseAndCompile("::main\n{ ffwd $none }", std.testing.allocator);
     defer prog.deinit();
-    var runner = Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .confirm_skips = true }, std.testing.allocator);
+    var runner = try Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .confirm_skips = true }, std.testing.allocator);
     defer runner.deinit();
     try ops_mod.registerAll(&registry, &runner, std.testing.allocator);
 
-    _ = runner.loadScene("main");
+    try runner.loadScene("main");
     _ = try runner.advance(1_000_000.0);
-    try std.testing.expect(!runner.config.confirm_skips);
+    try std.testing.expect(!runner.confirmSkips());
 }
 
 test "ffwd with truthy value enables confirm_skips" {
@@ -1005,13 +1116,13 @@ test "ffwd with truthy value enables confirm_skips" {
 
     var prog = try parseAndCompile("::main\n{ ffwd \"yes\" }", std.testing.allocator);
     defer prog.deinit();
-    var runner = Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .confirm_skips = false }, std.testing.allocator);
+    var runner = try Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .confirm_skips = false }, std.testing.allocator);
     defer runner.deinit();
     try ops_mod.registerAll(&registry, &runner, std.testing.allocator);
 
-    _ = runner.loadScene("main");
+    try runner.loadScene("main");
     _ = try runner.advance(1_000_000.0);
-    try std.testing.expect(runner.config.confirm_skips);
+    try std.testing.expect(runner.confirmSkips());
 }
 
 test "loadScene resets confirm_skips to configured default" {
@@ -1032,18 +1143,18 @@ test "loadScene resets confirm_skips to configured default" {
     defer registry.deinit(std.testing.allocator);
     try lish.builtins.registerAll(&registry, std.testing.allocator);
 
-    var runner = Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .confirm_skips = true }, std.testing.allocator);
+    var runner = try Runner.init(&prog, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .confirm_skips = true }, std.testing.allocator);
     defer runner.deinit();
     try ops_mod.registerAll(&registry, &runner, std.testing.allocator);
 
-    _ = runner.loadScene("main");
+    try runner.loadScene("main");
     _ = try runner.advance(1_000_000.0);
     // ffwd $none ran: confirm_skips should now be false
-    try std.testing.expect(!runner.config.confirm_skips);
+    try std.testing.expect(!runner.confirmSkips());
 
     // Loading a new scene resets to the configured default (true)
-    _ = runner.loadScene("other");
-    try std.testing.expect(runner.config.confirm_skips);
+    try runner.loadScene("other");
+    try std.testing.expect(runner.confirmSkips());
 }
 
 test "valueToString joins nested leaves with spaces" {
@@ -1128,10 +1239,10 @@ test "a render that fails stops advance and confirm with WriteFailed" {
     defer target.deinit();
     var registry = lish.Registry.init(std.testing.allocator);
     defer registry.deinit(std.testing.allocator);
-    var runner = Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{}, std.testing.allocator);
+    var runner = try Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{}, std.testing.allocator);
     defer runner.deinit();
 
-    try std.testing.expect(runner.loadScene("main"));
+    try runner.loadScene("main");
     try std.testing.expectError(error.WriteFailed, runner.advance(1000));
     try std.testing.expectError(error.WriteFailed, runner.confirm());
 }
@@ -1144,10 +1255,10 @@ test "a deferred command that can't be queued is reported, not dropped" {
     var registry = lish.Registry.init(std.testing.allocator);
     defer registry.deinit(std.testing.allocator);
     var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
-    var runner = Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{}, failing.allocator());
+    var runner = try Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{}, failing.allocator());
     defer runner.deinit();
 
-    try std.testing.expect(runner.loadScene("main"));
+    try runner.loadScene("main");
     _ = try runner.advance(1000);
     try std.testing.expectEqual(@as(usize, 1), target.error_log.items.len);
     try std.testing.expectEqualStrings("out of memory", target.error_log.items[0]);
@@ -1160,11 +1271,11 @@ test "an op whose rendering fails stops its unit with a lish error naming the op
     defer target.deinit();
     var registry = lish.Registry.init(std.testing.allocator);
     defer registry.deinit(std.testing.allocator);
-    var runner = Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{}, std.testing.allocator);
+    var runner = try Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{}, std.testing.allocator);
     defer runner.deinit();
     try ops_mod.registerAll(&registry, &runner, std.testing.allocator);
 
-    try std.testing.expect(runner.loadScene("main"));
+    try runner.loadScene("main");
     _ = try runner.advance(1000);
     try std.testing.expectEqual(@as(usize, 1), target.reported.items.len);
     try std.testing.expectEqualStrings("'skip' couldn't write its output", target.reported.items[0]);
@@ -1182,11 +1293,11 @@ test "continue and clear whose rendering fails stop their unit with a lish error
         defer target.deinit();
         var registry = lish.Registry.init(std.testing.allocator);
         defer registry.deinit(std.testing.allocator);
-        var runner = Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{}, std.testing.allocator);
+        var runner = try Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{}, std.testing.allocator);
         defer runner.deinit();
         try ops_mod.registerAll(&registry, &runner, std.testing.allocator);
 
-        try std.testing.expect(runner.loadScene("main"));
+        try runner.loadScene("main");
         _ = runner.advance(1000) catch |err| try std.testing.expectEqual(error.WriteFailed, err);
         try std.testing.expectEqualStrings(case.expected, target.reported.items[0]);
     }
@@ -1206,10 +1317,10 @@ test "a value whose evaluation runs out of memory is reported, never shown as no
         var target = TestTarget.init(std.testing.allocator);
         defer target.deinit();
         var fail_once = lish.fail_once.FailOnceAllocator.init(std.testing.allocator, fail_index);
-        var runner = Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{}, fail_once.allocator());
+        var runner = try Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{}, fail_once.allocator());
         defer runner.deinit();
 
-        try std.testing.expect(runner.loadScene("main"));
+        try runner.loadScene("main");
         _ = try runner.advance(1000);
         try std.testing.expect(target.output().len > 0 or target.error_log.items.len > 0);
         if (!fail_once.failed) break;
@@ -1223,16 +1334,16 @@ test "speed 0 pauses the typewriter, and the paused time isn't emitted when the 
     defer target.deinit();
     var registry = lish.Registry.init(std.testing.allocator);
     defer registry.deinit(std.testing.allocator);
-    var runner = Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
+    var runner = try Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
     defer runner.deinit();
     try ops_mod.registerAll(&registry, &runner, std.testing.allocator);
 
-    try std.testing.expect(runner.loadScene("main"));
+    try runner.loadScene("main");
     _ = try runner.advance(0);
     _ = try runner.advance(10_000);
     try std.testing.expectEqualStrings("", target.output());
 
-    runner.config.chars_per_sec = 1.0;
+    try runner.setSpeed(1.0);
     _ = try runner.advance(1000);
     try std.testing.expectEqualStrings("A", target.output());
 }
@@ -1244,12 +1355,12 @@ test "an infinite delay holds the typewriter" {
     defer target.deinit();
     var registry = lish.Registry.init(std.testing.allocator);
     defer registry.deinit(std.testing.allocator);
-    var runner = Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
+    var runner = try Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
     defer runner.deinit();
     try lish.builtins.registerAll(&registry, std.testing.allocator);
     try ops_mod.registerAll(&registry, &runner, std.testing.allocator);
 
-    try std.testing.expect(runner.loadScene("main"));
+    try runner.loadScene("main");
     _ = try runner.advance(0);
     _ = try runner.advance(1e12);
     try std.testing.expectEqualStrings("", target.output());
@@ -1271,16 +1382,16 @@ test "speed and delay refuse a negative number or NaN, naming it" {
         defer target.deinit();
         var registry = lish.Registry.init(std.testing.allocator);
         defer registry.deinit(std.testing.allocator);
-        var runner = Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
+        var runner = try Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
         defer runner.deinit();
         try lish.builtins.registerAll(&registry, std.testing.allocator);
         try ops_mod.registerAll(&registry, &runner, std.testing.allocator);
 
-        try std.testing.expect(runner.loadScene("main"));
+        try runner.loadScene("main");
         _ = try runner.advance(0);
         try std.testing.expectEqual(@as(usize, 1), target.error_log.items.len);
         try std.testing.expectEqualStrings(case.message, target.error_log.items[0]);
-        try std.testing.expectEqual(@as(f64, 1.0), runner.config.chars_per_sec);
+        try std.testing.expectEqual(@as(f64, 1.0), runner.speed());
         try std.testing.expectEqual(@as(f64, 0), runner.pause_remaining);
     }
 }
@@ -1294,10 +1405,10 @@ test "a runtime mistake is placed in the .folio file: at the failing op, or at t
     defer registry.deinit(std.testing.allocator);
     try lish.builtins.registerAll(&registry, std.testing.allocator);
     _ = try lish.process.loadMacroModule(&registry, "boom x | + 1 (panic :x) ;");
-    var runner = Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
+    var runner = try Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
     defer runner.deinit();
 
-    try std.testing.expect(runner.loadScene("main"));
+    try runner.loadScene("main");
     _ = try runner.advance(1_000_000);
     try std.testing.expectEqual(@as(usize, 2), target.error_log.items.len);
     try std.testing.expectEqualStrings("boom", target.error_log.items[0]);
@@ -1313,10 +1424,10 @@ test "the typewriter emits one whole character per step, however many bytes it i
     defer target.deinit();
     var registry = lish.Registry.init(std.testing.allocator);
     defer registry.deinit(std.testing.allocator);
-    var runner = Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
+    var runner = try Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
     defer runner.deinit();
 
-    try std.testing.expect(runner.loadScene("main"));
+    try runner.loadScene("main");
     _ = try runner.advance(1000);
     try std.testing.expectEqualStrings("\u{e9}", target.output());
     _ = try runner.advance(1000);
@@ -1346,10 +1457,10 @@ test "a runtime mistake deep in a block is placed at the failing expression, not
     var registry = lish.Registry.init(std.testing.allocator);
     defer registry.deinit(std.testing.allocator);
     try lish.builtins.registerAll(&registry, std.testing.allocator);
-    var runner = Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
+    var runner = try Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
     defer runner.deinit();
 
-    try std.testing.expect(runner.loadScene("main"));
+    try runner.loadScene("main");
     _ = try runner.advance(1_000_000);
     try std.testing.expectEqual(@as(usize, 1), target.error_locations.items.len);
     try std.testing.expectEqual(@as(?Location, .{ .line = 2, .column = 9 }), target.error_locations.items[0]);
@@ -1367,10 +1478,10 @@ test "a compiled programme still runs after the text it was compiled from is gon
     var registry = lish.Registry.init(std.testing.allocator);
     defer registry.deinit(std.testing.allocator);
     try lish.builtins.registerAll(&registry, std.testing.allocator);
-    var runner = Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
+    var runner = try Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
     defer runner.deinit();
 
-    try std.testing.expect(runner.loadScene("main"));
+    try runner.loadScene("main");
     _ = try runner.advance(1_000_000);
     try std.testing.expectEqualStrings("ab", target.output());
     try std.testing.expectEqual(@as(usize, 0), target.error_log.items.len);
@@ -1394,13 +1505,200 @@ test "folio's ops say what they got: the count, the preset name, the type, the s
         var registry = lish.Registry.init(std.testing.allocator);
         defer registry.deinit(std.testing.allocator);
         try lish.builtins.registerAll(&registry, std.testing.allocator);
-        var runner = Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
+        var runner = try Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
         defer runner.deinit();
         try ops_mod.registerAll(&registry, &runner, std.testing.allocator);
 
-        try std.testing.expect(runner.loadScene("main"));
+        try runner.loadScene("main");
         _ = try runner.advance(0);
         try std.testing.expectEqual(@as(usize, 1), target.error_log.items.len);
         try std.testing.expectEqualStrings(case.message, target.error_log.items[0]);
     }
+}
+
+test "a speed change applies from the next character, and resuming after speed 0 types no burst" {
+    var programme = try parseAndCompile("::main\nHello { speed 0 } world", std.testing.allocator);
+    defer programme.deinit();
+    var target = TestTarget.init(std.testing.allocator);
+    defer target.deinit();
+    var registry = lish.Registry.init(std.testing.allocator);
+    defer registry.deinit(std.testing.allocator);
+    var runner = try Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
+    defer runner.deinit();
+    try ops_mod.registerAll(&registry, &runner, std.testing.allocator);
+
+    try runner.loadScene("main");
+    _ = try runner.advance(1_000_000);
+    try std.testing.expectEqualStrings("Hello ", target.output());
+
+    try runner.setSpeed(1.0);
+    _ = try runner.advance(1000);
+    try std.testing.expectEqualStrings("Hello  ", target.output());
+}
+
+/// Each command, run once as its op in a script and once as its Runner method.
+const Command = enum { speed_preset, speed_number, speed_reset, delay_preset, delay_number, instant, ffwd, clear, end, scene, skip, continue_beat };
+
+fn commandScript(command: Command) []const u8 {
+    return switch (command) {
+        .speed_preset => "{ speed fast }",
+        .speed_number => "{ speed 30 }",
+        .speed_reset => "{ speed 5 }{ speed }",
+        .delay_preset => "{ delay short }",
+        .delay_number => "{ delay 40 }",
+        .instant => "{ instant }",
+        .ffwd => "{ ffwd }",
+        .clear => "{ clear }",
+        .end => "{ end }",
+        .scene => "{ scene \"other\" }",
+        .skip => "{ skip }",
+        .continue_beat => "{ continue }",
+    };
+}
+
+fn runCommand(runner: *Runner, command: Command) !void {
+    switch (command) {
+        .speed_preset => try runner.setSpeed(SpeedPreset.fast.charactersPerSecond()),
+        .speed_number => try runner.setSpeed(30),
+        .speed_reset => {
+            try runner.setSpeed(5);
+            runner.resetSpeed();
+        },
+        .delay_preset => try runner.delay(DelayPreset.short.milliseconds()),
+        .delay_number => try runner.delay(40),
+        .instant => runner.setInstantMode(!runner.instantMode()),
+        .ffwd => runner.setConfirmSkips(!runner.confirmSkips()),
+        .clear => try runner.clear(),
+        .end => runner.endScene(),
+        .scene => try runner.loadScene("other"),
+        .skip => try runner.skipBeat(),
+        .continue_beat => try runner.continueBeat(),
+    }
+}
+
+const CommandEffect = struct {
+    settings: EffectSettings,
+    output: []const u8,
+
+    fn differs(effect: CommandEffect, other: CommandEffect) bool {
+        return !std.meta.eql(effect.settings, other.settings) or !std.mem.eql(u8, effect.output, other.output);
+    }
+};
+
+const EffectSettings = struct {
+    speed: f64,
+    instant_mode: bool,
+    confirm_skips: bool,
+    pause_remaining: f64,
+    state: RunnerState,
+    beat_index: usize,
+    clears: usize,
+};
+
+/// Runs `command` before the first character of `::main`'s first beat, by its op or by its method, then gives one character's time; `output` goes in `memory`.
+fn commandEffect(command: Command, by_op: bool, memory: Allocator) !CommandEffect {
+    const before_text = if (by_op) commandScript(command) else "";
+    const source = try std.mem.concat(memory, u8, &.{ "::main\n", before_text, "AB\n;;\nC\n\n::other\nD\n" });
+    var programme = try parseAndCompile(source, std.testing.allocator);
+    defer programme.deinit();
+    var target = TestTarget.init(std.testing.allocator);
+    defer target.deinit();
+    var registry = lish.Registry.init(std.testing.allocator);
+    defer registry.deinit(std.testing.allocator);
+    var runner = try Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
+    defer runner.deinit();
+    try ops_mod.registerAll(&registry, &runner, std.testing.allocator);
+
+    try runner.loadScene("main");
+    if (!by_op) try runCommand(&runner, command);
+    _ = try runner.advance(0);
+    _ = try runner.advance(1000);
+    try std.testing.expectEqual(@as(usize, 0), target.error_log.items.len);
+    return .{
+        .settings = .{
+            .speed = runner.speed(),
+            .instant_mode = runner.instantMode(),
+            .confirm_skips = runner.confirmSkips(),
+            .pause_remaining = runner.pause_remaining,
+            .state = runner.getState(),
+            .beat_index = runner.beat_index,
+            .clears = target.clears,
+        },
+        .output = try memory.dupe(u8, target.output()),
+    };
+}
+
+test "each command method does what its op does" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const memory = arena.allocator();
+
+    const untouched = try commandEffect(.speed_reset, false, memory);
+    for (std.enums.values(Command)) |command| {
+        const by_op = try commandEffect(command, true, memory);
+        const by_method = try commandEffect(command, false, memory);
+        try std.testing.expectEqualDeep(by_op, by_method);
+        if (command != .speed_reset) try std.testing.expect(by_method.differs(untouched));
+    }
+}
+
+test "a speed or delay below 0, or NaN, is refused by setSpeed, delay, init and setConfig, which change nothing" {
+    var programme = try parseAndCompile("::main\nA", std.testing.allocator);
+    defer programme.deinit();
+    var target = TestTarget.init(std.testing.allocator);
+    defer target.deinit();
+    var registry = lish.Registry.init(std.testing.allocator);
+    defer registry.deinit(std.testing.allocator);
+
+    const refused = [_]f64{ -1, -0.5, -std.math.inf(f64), std.math.nan(f64) };
+    for (refused) |number| {
+        try std.testing.expectError(error.InvalidSpeed, Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = number }, std.testing.allocator));
+    }
+
+    var runner = try Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
+    defer runner.deinit();
+    try runner.loadScene("main");
+    for (refused) |number| {
+        try std.testing.expectError(error.InvalidSpeed, runner.setSpeed(number));
+        try std.testing.expectError(error.InvalidDelay, runner.delay(number));
+        try std.testing.expectError(error.InvalidSpeed, runner.setConfig(.{ .chars_per_sec = number }));
+        try std.testing.expectEqual(@as(f64, 1.0), runner.speed());
+        try std.testing.expectEqual(@as(f64, 1.0), runner.base_config.chars_per_sec);
+        try std.testing.expectEqual(@as(f64, 0), runner.pause_remaining);
+    }
+
+    // 0 pauses and infinity types everything at once; both are allowed.
+    for ([_]f64{ 0, std.math.inf(f64) }) |number| {
+        try runner.setSpeed(number);
+        try runner.delay(number);
+        try runner.setConfig(.{ .chars_per_sec = number });
+    }
+}
+
+test "a host's setSpeed lasts until the next scene, like a script's; setConfig lasts" {
+    var programme = try parseAndCompile("::main\nA", std.testing.allocator);
+    defer programme.deinit();
+    var target = TestTarget.init(std.testing.allocator);
+    defer target.deinit();
+    var registry = lish.Registry.init(std.testing.allocator);
+    defer registry.deinit(std.testing.allocator);
+    var runner = try Runner.init(&programme, &registry, &lish.Scope.EMPTY, target.renderTarget(), .{ .chars_per_sec = 1.0 }, std.testing.allocator);
+    defer runner.deinit();
+
+    try runner.loadScene("main");
+    try runner.setSpeed(5);
+    runner.setInstantMode(true);
+    try std.testing.expectEqual(@as(f64, 5), runner.speed());
+    try runner.loadScene("main");
+    try std.testing.expectEqual(@as(f64, 1.0), runner.speed());
+    try std.testing.expect(!runner.instantMode());
+
+    try runner.setConfig(.{ .chars_per_sec = 7, .instant_mode = true });
+    try std.testing.expectEqual(@as(f64, 7), runner.speed());
+    try runner.loadScene("main");
+    try std.testing.expectEqual(@as(f64, 7), runner.speed());
+    try std.testing.expect(runner.instantMode());
+    try runner.setSpeed(2);
+    runner.resetSpeed();
+    try std.testing.expectEqual(@as(f64, 7), runner.speed());
 }

@@ -88,11 +88,13 @@ fn play(init: std.process.Init, stdout: *std.Io.Writer, stderr: *std.Io.Writer) 
     try stdout.print("folio: playing \"{s}\" (scene: {s})\n\n", .{ request.script_path, request.scene_name });
     try stdout.flush();
 
-    if (!folio_session.loadScene(request.scene_name)) {
-        try stderr.print("folio: scene \"{s}\" not found\n", .{request.scene_name});
-        try stderr.flush();
-        return FAILURE_EXIT_CODE;
-    }
+    folio_session.runner.loadScene(request.scene_name) catch |err| switch (err) {
+        error.UnknownScene => {
+            try stderr.print("folio: scene \"{s}\" not found\n", .{request.scene_name});
+            try stderr.flush();
+            return FAILURE_EXIT_CODE;
+        },
+    };
 
     const original_termios = terminal_mod.enableRawMode() catch |err| switch (err) {
         error.NotATerminal => {
