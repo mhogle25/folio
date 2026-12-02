@@ -32,7 +32,7 @@ pub const compileLexed = programme.compileLexed;
 
 /// Read a file and compile it as `compileSource` does; only reading the file adds errors of its own.
 pub fn compileFile(io: std.Io, path: []const u8, allocator: std.mem.Allocator) !programme.CompileResult {
-    const source = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(FOLIO_FILE_MAX_SIZE));
+    const source = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, lish.readLimit(FOLIO_FILE_MAX_SIZE));
     defer allocator.free(source);
     return compileSource(source, allocator);
 }
@@ -48,17 +48,27 @@ test {
     _ = session;
 }
 
-test "compileFile refuses a script one byte over the size limit" {
+test "compileFile reads a script of exactly the size limit and refuses one byte more" {
     const io = std.testing.io;
     var temporary = std.testing.tmpDir(.{});
     defer temporary.cleanup();
 
-    const oversized = try std.testing.allocator.alloc(u8, FOLIO_FILE_MAX_SIZE + 1);
-    defer std.testing.allocator.free(oversized);
-    @memset(oversized, ' ');
-    try temporary.dir.writeFile(io, .{ .sub_path = "big.folio", .data = oversized });
-    const path = try temporary.dir.realPathFileAlloc(io, "big.folio", std.testing.allocator);
-    defer std.testing.allocator.free(path);
+    const spaces = try std.testing.allocator.alloc(u8, FOLIO_FILE_MAX_SIZE + 1);
+    defer std.testing.allocator.free(spaces);
+    @memset(spaces, ' ');
+    try temporary.dir.writeFile(io, .{ .sub_path = "at.folio", .data = spaces[0..FOLIO_FILE_MAX_SIZE] });
+    try temporary.dir.writeFile(io, .{ .sub_path = "over.folio", .data = spaces });
+    const at_path = try temporary.dir.realPathFileAlloc(io, "at.folio", std.testing.allocator);
+    defer std.testing.allocator.free(at_path);
+    const over_path = try temporary.dir.realPathFileAlloc(io, "over.folio", std.testing.allocator);
+    defer std.testing.allocator.free(over_path);
 
-    try std.testing.expectError(error.StreamTooLong, compileFile(io, path, std.testing.allocator));
+    // Read whole: all spaces, so the mistake is the missing `::main`.
+    var at_result = try compileFile(io, at_path, std.testing.allocator);
+    defer switch (at_result) {
+        .ok => |*compiled| compiled.deinit(),
+        .err => |*errors| errors.deinit(),
+    };
+    try std.testing.expect(at_result == .err);
+    try std.testing.expectError(error.StreamTooLong, compileFile(io, over_path, std.testing.allocator));
 }
