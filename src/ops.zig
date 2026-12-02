@@ -22,15 +22,15 @@ const delay_presets = std.StaticStringMap(f32).initComptime(.{
     .{ "short", 250.0 }, .{ "medium", 500.0 }, .{ "long", 1000.0 },
 });
 
-const op_instant = "instant";
-const op_ffwd = "ffwd";
-const op_speed = "speed";
-const op_delay = "delay";
-const op_scene = "scene";
-const op_skip = "skip";
-const op_continue = "continue";
-const op_clear = "clear";
-const op_end = "end";
+pub const INSTANT_ID = "instant";
+pub const FFWD_ID = "ffwd";
+pub const SPEED_ID = "speed";
+pub const DELAY_ID = "delay";
+pub const SCENE_ID = "scene";
+pub const SKIP_ID = "skip";
+pub const CONTINUE_ID = "continue";
+pub const CLEAR_ID = "clear";
+pub const END_ID = "end";
 
 /// Shared by the live and `--dump-ops` registrations, so their signatures can't drift.
 const OpEntry = struct {
@@ -41,7 +41,7 @@ const OpEntry = struct {
 
 const OPS = [_]OpEntry{
     .{
-        .name = op_instant,
+        .name = INSTANT_ID,
         .function = instantOp,
         .meta = .{
             .signature = .{ .params = &on_off, .returns = .none },
@@ -49,7 +49,7 @@ const OPS = [_]OpEntry{
         },
     },
     .{
-        .name = op_ffwd,
+        .name = FFWD_ID,
         .function = ffwdOp,
         .meta = .{
             .signature = .{ .params = &on_off, .returns = .none },
@@ -57,7 +57,7 @@ const OPS = [_]OpEntry{
         },
     },
     .{
-        .name = op_speed,
+        .name = SPEED_ID,
         .function = speedOp,
         .meta = .{
             .signature = .{ .params = &.{Param{ .name = "speed", .arity = .optional, .type = LishType.oneOf(&.{.number}, speed_presets.keys()) }}, .returns = .none },
@@ -65,7 +65,7 @@ const OPS = [_]OpEntry{
         },
     },
     .{
-        .name = op_delay,
+        .name = DELAY_ID,
         .function = delayOp,
         .meta = .{
             .signature = .{ .params = &.{Param{ .name = "duration", .type = LishType.oneOf(&.{.number}, delay_presets.keys()) }}, .returns = .none },
@@ -73,7 +73,7 @@ const OPS = [_]OpEntry{
         },
     },
     .{
-        .name = op_scene,
+        .name = SCENE_ID,
         .function = sceneOp,
         .meta = .{
             .signature = .{ .params = &.{Param{ .name = "name", .type = .string }}, .returns = .none },
@@ -81,7 +81,7 @@ const OPS = [_]OpEntry{
         },
     },
     .{
-        .name = op_skip,
+        .name = SKIP_ID,
         .function = skipOp,
         .meta = .{
             .signature = .{ .returns = .none },
@@ -89,7 +89,7 @@ const OPS = [_]OpEntry{
         },
     },
     .{
-        .name = op_continue,
+        .name = CONTINUE_ID,
         .function = continueOp,
         .meta = .{
             .signature = .{ .returns = .none },
@@ -97,7 +97,7 @@ const OPS = [_]OpEntry{
         },
     },
     .{
-        .name = op_clear,
+        .name = CLEAR_ID,
         .function = clearOp,
         .meta = .{
             .signature = .{ .returns = .none },
@@ -105,7 +105,7 @@ const OPS = [_]OpEntry{
         },
     },
     .{
-        .name = op_end,
+        .name = END_ID,
         .function = endOp,
         .meta = .{
             .signature = .{ .returns = .none },
@@ -138,7 +138,7 @@ fn instantOp(self: *Runner, args: Args) ExecError!?lish.Value {
     switch (args.count()) {
         0 => self.config.instant_mode = !self.config.instant_mode,
         1 => self.config.instant_mode = (try args.at(0).get()) != null,
-        else => |count| return args.env.failFmt(.arity_mismatch, "'" ++ op_instant ++ "' expects 0 or 1 arguments, got {d}", .{count}),
+        else => |count| return args.env.failFmt(.arity_mismatch, "'" ++ INSTANT_ID ++ "' expects 0 or 1 arguments, got {d}", .{count}),
     }
     return null;
 }
@@ -148,7 +148,7 @@ fn ffwdOp(self: *Runner, args: Args) ExecError!?lish.Value {
     switch (args.count()) {
         0 => self.config.confirm_skips = !self.config.confirm_skips,
         1 => self.config.confirm_skips = (try args.at(0).get()) != null,
-        else => |count| return args.env.failFmt(.arity_mismatch, "'" ++ op_ffwd ++ "' expects 0 or 1 arguments, got {d}", .{count}),
+        else => |count| return args.env.failFmt(.arity_mismatch, "'" ++ FFWD_ID ++ "' expects 0 or 1 arguments, got {d}", .{count}),
     }
     return null;
 }
@@ -161,13 +161,13 @@ fn speedOp(self: *Runner, args: Args) ExecError!?lish.Value {
         self.config.chars_per_sec = self.base_config.chars_per_sec;
         return null;
     }
-    const value = try args.resolveSingle(op_speed);
+    const value = try args.resolveSingle(SPEED_ID);
     switch (value) {
         .string => |str| self.config.chars_per_sec = speed_presets.get(str) orelse
-            return args.env.failFmt(.invalid_argument, "'" ++ op_speed ++ "' has no preset named '{s}'", .{str}),
-        .int => |n| self.config.chars_per_sec = try zeroOrMore(args, op_speed, @floatFromInt(n)),
-        .float => |f| self.config.chars_per_sec = try zeroOrMore(args, op_speed, f),
-        .list => return args.env.failFmt(.type_mismatch, "'" ++ op_speed ++ "' expects a number or a preset name, got {s}", .{value.typeName()}),
+            return args.env.failFmt(.invalid_argument, "'" ++ SPEED_ID ++ "' has no preset named '{s}'", .{str}),
+        .int => |n| self.config.chars_per_sec = try zeroOrMore(args, SPEED_ID, @floatFromInt(n)),
+        .float => |f| self.config.chars_per_sec = try zeroOrMore(args, SPEED_ID, f),
+        .list => return args.env.failFmt(.type_mismatch, "'" ++ SPEED_ID ++ "' expects a number or a preset name, got {s}", .{value.typeName()}),
     }
     return null;
 }
@@ -175,13 +175,13 @@ fn speedOp(self: *Runner, args: Args) ExecError!?lish.Value {
 /// Pause the typewriter for a duration. Accepts a number (milliseconds) or one of:
 ///   "short" = 250, "medium" = 500, "long" = 1000
 fn delayOp(self: *Runner, args: Args) ExecError!?lish.Value {
-    const value = try args.resolveSingle(op_delay);
+    const value = try args.resolveSingle(DELAY_ID);
     switch (value) {
         .string => |str| self.pause_remaining = delay_presets.get(str) orelse
-            return args.env.failFmt(.invalid_argument, "'" ++ op_delay ++ "' has no preset named '{s}'", .{str}),
-        .int => |n| self.pause_remaining = try zeroOrMore(args, op_delay, @floatFromInt(n)),
-        .float => |f| self.pause_remaining = try zeroOrMore(args, op_delay, f),
-        .list => return args.env.failFmt(.type_mismatch, "'" ++ op_delay ++ "' expects a number or a preset name, got {s}", .{value.typeName()}),
+            return args.env.failFmt(.invalid_argument, "'" ++ DELAY_ID ++ "' has no preset named '{s}'", .{str}),
+        .int => |n| self.pause_remaining = try zeroOrMore(args, DELAY_ID, @floatFromInt(n)),
+        .float => |f| self.pause_remaining = try zeroOrMore(args, DELAY_ID, f),
+        .list => return args.env.failFmt(.type_mismatch, "'" ++ DELAY_ID ++ "' expects a number or a preset name, got {s}", .{value.typeName()}),
     }
     return null;
 }
@@ -189,28 +189,28 @@ fn delayOp(self: *Runner, args: Args) ExecError!?lish.Value {
 /// Jump to a named scene.
 fn sceneOp(self: *Runner, args: Args) ExecError!?lish.Value {
     var name_buffer: [256]u8 = undefined;
-    const name = try (try args.single(op_scene)).resolveString(op_scene, &name_buffer);
+    const name = try (try args.single(SCENE_ID)).resolveString(SCENE_ID, &name_buffer);
     if (!self.loadScene(name)) {
-        return args.env.failFmt(.invalid_argument, "'" ++ op_scene ++ "': no scene named '{s}'", .{name});
+        return args.env.failFmt(.invalid_argument, "'" ++ SCENE_ID ++ "': no scene named '{s}'", .{name});
     }
     return null;
 }
 
 /// Flush and immediately advance to the next beat without waiting for confirm.
 fn skipOp(self: *Runner, args: Args) ExecError!?lish.Value {
-    self.skipBeat() catch return outputFailed(args, op_skip);
+    self.skipBeat() catch return outputFailed(args, SKIP_ID);
     return null;
 }
 
 /// Flush the current beat to waiting state without advancing.
 fn continueOp(self: *Runner, args: Args) ExecError!?lish.Value {
-    self.continueBeat() catch return outputFailed(args, op_continue);
+    self.continueBeat() catch return outputFailed(args, CONTINUE_ID);
     return null;
 }
 
 /// Clear the render target.
 fn clearOp(self: *Runner, args: Args) ExecError!?lish.Value {
-    self.render_target.clear() catch return outputFailed(args, op_clear);
+    self.render_target.clear() catch return outputFailed(args, CLEAR_ID);
     return null;
 }
 
@@ -241,8 +241,8 @@ test "registerMetadataInto exposes exactly folio's ops" {
 
     // Both registrations walk OPS, so every op registered live is described here too.
     const names = [_][]const u8{
-        op_instant, op_ffwd,     op_speed, op_delay, op_scene,
-        op_skip,    op_continue, op_clear, op_end,
+        INSTANT_ID, FFWD_ID,     SPEED_ID, DELAY_ID, SCENE_ID,
+        SKIP_ID,    CONTINUE_ID, CLEAR_ID, END_ID,
     };
     for (names) |name| try testing.expect(registry.getOperation(name) != null);
 
