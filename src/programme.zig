@@ -227,7 +227,7 @@ const Compiler = struct {
         var i: usize = 0;
         while (i < raw.len) {
             if (raw[i] == '\\' and i + 1 < raw.len) {
-                if (lish.token.escSymToChar(raw[i + 1])) |character| {
+                if (lish.token.escapeSymbolToCharacter(raw[i + 1])) |character| {
                     try resolved.append(self.memory, character);
                 } else {
                     try self.errors.addFormatted(.{ .start = raw_start + i, .end = raw_start + i + 2 }, "unknown escape sequence: \\{c}", .{raw[i + 1]});
@@ -264,9 +264,9 @@ fn placeIn(block_start: usize, block_length: usize, problem: lish.validation.Val
 test "compile plain text" {
     var result = try compileSource("::main\nHello.", std.testing.allocator);
     switch (result) {
-        .ok => |*prog| {
-            defer prog.deinit();
-            const scene = prog.getScene("main").?;
+        .ok => |*programme| {
+            defer programme.deinit();
+            const scene = programme.getScene("main").?;
             try std.testing.expectEqual(@as(usize, 1), scene.len);
             try std.testing.expectEqualStrings("Hello.", scene[0][0].text);
         },
@@ -280,9 +280,9 @@ test "compile plain text" {
 test "compile instant string" {
     var result = try compileSource("::main\n#\"hello\"", std.testing.allocator);
     switch (result) {
-        .ok => |*prog| {
-            defer prog.deinit();
-            const beat = prog.getScene("main").?[0];
+        .ok => |*programme| {
+            defer programme.deinit();
+            const beat = programme.getScene("main").?[0];
             try std.testing.expectEqualStrings("hello", beat[0].instant_string);
         },
         .err => |*errors| {
@@ -295,9 +295,9 @@ test "compile instant string" {
 test "compile valid lish expression" {
     var result = try compileSource("::main\n{ say \"hello\" }", std.testing.allocator);
     switch (result) {
-        .ok => |*prog| {
-            defer prog.deinit();
-            const beat = prog.getScene("main").?[0];
+        .ok => |*programme| {
+            defer programme.deinit();
+            const beat = programme.getScene("main").?[0];
             try std.testing.expect(beat[0] == .inline_lish);
         },
         .err => |*errors| {
@@ -310,8 +310,8 @@ test "compile valid lish expression" {
 test "invalid lish expression produces compile error" {
     var result = try compileSource("::main\n{}", std.testing.allocator);
     switch (result) {
-        .ok => |*prog| {
-            prog.deinit();
+        .ok => |*programme| {
+            programme.deinit();
             return error.TestUnexpectedResult;
         },
         .err => |*errors| {
@@ -325,8 +325,8 @@ test "invalid lish expression produces compile error" {
 test "multiple invalid lish nodes accumulate errors" {
     var result = try compileSource("::main\n{}\n{}", std.testing.allocator);
     switch (result) {
-        .ok => |*prog| {
-            prog.deinit();
+        .ok => |*programme| {
+            programme.deinit();
             return error.TestUnexpectedResult;
         },
         .err => |*errors| {
@@ -345,10 +345,10 @@ test "compile multiple scenes" {
     ;
     var result = try compileSource(source, std.testing.allocator);
     switch (result) {
-        .ok => |*prog| {
-            defer prog.deinit();
-            try std.testing.expect(prog.getScene("main") != null);
-            try std.testing.expect(prog.getScene("shop") != null);
+        .ok => |*programme| {
+            defer programme.deinit();
+            try std.testing.expect(programme.getScene("main") != null);
+            try std.testing.expect(programme.getScene("shop") != null);
         },
         .err => |*errors| {
             errors.deinit();
@@ -360,9 +360,9 @@ test "compile multiple scenes" {
 test "escape sequences in instant_string are processed" {
     var result = try compileSource("::main\n#\"hello\\nworld\"", std.testing.allocator);
     switch (result) {
-        .ok => |*prog| {
-            defer prog.deinit();
-            const beat = prog.getScene("main").?[0];
+        .ok => |*programme| {
+            defer programme.deinit();
+            const beat = programme.getScene("main").?[0];
             try std.testing.expectEqualStrings("hello\nworld", beat[0].instant_string);
         },
         .err => |*errors| {
@@ -375,9 +375,9 @@ test "escape sequences in instant_string are processed" {
 test "escaped double quote in instant_string" {
     var result = try compileSource("::main\n#\"say \\\"hi\\\"\"", std.testing.allocator);
     switch (result) {
-        .ok => |*prog| {
-            defer prog.deinit();
-            const beat = prog.getScene("main").?[0];
+        .ok => |*programme| {
+            defer programme.deinit();
+            const beat = programme.getScene("main").?[0];
             try std.testing.expectEqualStrings("say \"hi\"", beat[0].instant_string);
         },
         .err => |*errors| {
@@ -390,9 +390,9 @@ test "escaped double quote in instant_string" {
 test "escaped single quote in typewriter_string" {
     var result = try compileSource("::main\n@'it\\'s alive'", std.testing.allocator);
     switch (result) {
-        .ok => |*prog| {
-            defer prog.deinit();
-            const beat = prog.getScene("main").?[0];
+        .ok => |*programme| {
+            defer programme.deinit();
+            const beat = programme.getScene("main").?[0];
             try std.testing.expectEqualStrings("it's alive", beat[0].typewriter_string);
         },
         .err => |*errors| {
@@ -405,9 +405,9 @@ test "escaped single quote in typewriter_string" {
 test "escaped backslash in instant_string" {
     var result = try compileSource("::main\n#\"path\\\\file\"", std.testing.allocator);
     switch (result) {
-        .ok => |*prog| {
-            defer prog.deinit();
-            const beat = prog.getScene("main").?[0];
+        .ok => |*programme| {
+            defer programme.deinit();
+            const beat = programme.getScene("main").?[0];
             try std.testing.expectEqualStrings("path\\file", beat[0].instant_string);
         },
         .err => |*errors| {
@@ -421,8 +421,8 @@ test "invalid escape in instant_string produces compile error" {
     const source = "::main\n#\"hello\\zworld\"";
     var result = try compileSource(source, std.testing.allocator);
     switch (result) {
-        .ok => |*prog| {
-            prog.deinit();
+        .ok => |*programme| {
+            programme.deinit();
             return error.TestUnexpectedResult;
         },
         .err => |*errors| {
@@ -438,8 +438,8 @@ test "invalid escape in instant_string produces compile error" {
 test "invalid escape in typewriter_string produces compile error" {
     var result = try compileSource("::main\n@'bad\\qescape'", std.testing.allocator);
     switch (result) {
-        .ok => |*prog| {
-            prog.deinit();
+        .ok => |*programme| {
+            programme.deinit();
             return error.TestUnexpectedResult;
         },
         .err => |*errors| {
@@ -456,11 +456,11 @@ test "compiled programme is independent from its source" {
     @memset(source, 'x');
     std.testing.allocator.free(source);
     switch (result) {
-        .ok => |*prog| {
-            defer prog.deinit();
-            const scene = prog.getScene("main").?;
+        .ok => |*programme| {
+            defer programme.deinit();
+            const scene = programme.getScene("main").?;
             try std.testing.expectEqualStrings("Hello.", scene[0][0].text);
-            try std.testing.expectEqualStrings("{ say \"hi\" }", prog.source[13..]);
+            try std.testing.expectEqualStrings("{ say \"hi\" }", programme.source[13..]);
         },
         .err => |*errors| {
             errors.deinit();

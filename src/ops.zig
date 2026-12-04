@@ -4,7 +4,7 @@ const runner_mod = @import("runner.zig");
 
 const Allocator = std.mem.Allocator;
 const Args = lish.Args;
-const ExecError = lish.exec.ExecError;
+const ExecutionError = lish.exec.ExecutionError;
 const Operation = lish.Operation;
 const Param = lish.Param;
 const LishType = lish.LishType;
@@ -28,7 +28,7 @@ pub const END_ID = "end";
 /// Shared by the live and `--dump-ops` registrations, so their signatures can't drift.
 const OpEntry = struct {
     name: []const u8,
-    function: fn (*Runner, Args) ExecError!?lish.Value,
+    function: fn (*Runner, Args) ExecutionError!?lish.Value,
     meta: Operation.Meta,
 };
 
@@ -118,22 +118,22 @@ pub fn registerMetadataInto(registry: *Registry, allocator: Allocator) lish.exec
     inline for (OPS) |op| try group.register(op.name, Operation.fromFn(metadataNoop, op.meta));
 }
 
-fn metadataNoop(_: Args) ExecError!?lish.Value {
+fn metadataNoop(_: Args) ExecutionError!?lish.Value {
     return null;
 }
 
-fn instantOp(self: *Runner, args: Args) ExecError!?lish.Value {
+fn instantOp(self: *Runner, args: Args) ExecutionError!?lish.Value {
     self.setInstantMode(try toggled(args, INSTANT_ID, self.instantMode()));
     return null;
 }
 
-fn ffwdOp(self: *Runner, args: Args) ExecError!?lish.Value {
+fn ffwdOp(self: *Runner, args: Args) ExecutionError!?lish.Value {
     self.setConfirmSkips(try toggled(args, FFWD_ID, self.confirmSkips()));
     return null;
 }
 
 /// No argument flips `current`; one sets it by truthiness.
-fn toggled(args: Args, comptime op: []const u8, current: bool) ExecError!bool {
+fn toggled(args: Args, comptime op: []const u8, current: bool) ExecutionError!bool {
     return switch (args.count()) {
         0 => !current,
         1 => (try args.at(0).get()) != null,
@@ -141,7 +141,7 @@ fn toggled(args: Args, comptime op: []const u8, current: bool) ExecError!bool {
     };
 }
 
-fn speedOp(self: *Runner, args: Args) ExecError!?lish.Value {
+fn speedOp(self: *Runner, args: Args) ExecutionError!?lish.Value {
     if (args.count() == 0) {
         self.resetSpeed();
         return null;
@@ -153,7 +153,7 @@ fn speedOp(self: *Runner, args: Args) ExecError!?lish.Value {
     return null;
 }
 
-fn delayOp(self: *Runner, args: Args) ExecError!?lish.Value {
+fn delayOp(self: *Runner, args: Args) ExecutionError!?lish.Value {
     const milliseconds = try numberOrPreset(args, DELAY_ID, DelayPreset, DelayPreset.milliseconds);
     self.delay(milliseconds) catch |err| switch (err) {
         error.InvalidDelay => return notZeroOrMore(args, DELAY_ID, milliseconds),
@@ -162,7 +162,7 @@ fn delayOp(self: *Runner, args: Args) ExecError!?lish.Value {
 }
 
 /// The op's one argument as a number: given as one, or as the name of a preset.
-fn numberOrPreset(args: Args, comptime op: []const u8, comptime Preset: type, comptime presetValue: fn (Preset) f64) ExecError!f64 {
+fn numberOrPreset(args: Args, comptime op: []const u8, comptime Preset: type, comptime presetValue: fn (Preset) f64) ExecutionError!f64 {
     const value = try args.resolveSingle(op);
     return switch (value) {
         .string => |text| presetValue(std.meta.stringToEnum(Preset, text) orelse
@@ -173,11 +173,11 @@ fn numberOrPreset(args: Args, comptime op: []const u8, comptime Preset: type, co
     };
 }
 
-fn notZeroOrMore(args: Args, comptime op: []const u8, number: f64) ExecError {
+fn notZeroOrMore(args: Args, comptime op: []const u8, number: f64) ExecutionError {
     return args.env.failFmt(.invalid_argument, "'" ++ op ++ "' expects a number that is 0 or more, got {d}", .{number});
 }
 
-fn sceneOp(self: *Runner, args: Args) ExecError!?lish.Value {
+fn sceneOp(self: *Runner, args: Args) ExecutionError!?lish.Value {
     var name_buffer: [256]u8 = undefined;
     const name = try (try args.single(SCENE_ID)).resolveString(SCENE_ID, &name_buffer);
     self.loadScene(name) catch |err| switch (err) {
@@ -186,27 +186,27 @@ fn sceneOp(self: *Runner, args: Args) ExecError!?lish.Value {
     return null;
 }
 
-fn skipOp(self: *Runner, args: Args) ExecError!?lish.Value {
+fn skipOp(self: *Runner, args: Args) ExecutionError!?lish.Value {
     self.skipBeat() catch return outputFailed(args, SKIP_ID);
     return null;
 }
 
-fn continueOp(self: *Runner, args: Args) ExecError!?lish.Value {
+fn continueOp(self: *Runner, args: Args) ExecutionError!?lish.Value {
     self.continueBeat() catch return outputFailed(args, CONTINUE_ID);
     return null;
 }
 
-fn clearOp(self: *Runner, args: Args) ExecError!?lish.Value {
+fn clearOp(self: *Runner, args: Args) ExecutionError!?lish.Value {
     self.clear() catch return outputFailed(args, CLEAR_ID);
     return null;
 }
 
-fn outputFailed(args: Args, comptime op: []const u8) ExecError {
+fn outputFailed(args: Args, comptime op: []const u8) ExecutionError {
     // An op's error type is lish's, so a render failure becomes a lish error that stops the script.
     return args.env.fail(.internal, "'" ++ op ++ "' couldn't write its output");
 }
 
-fn endOp(self: *Runner, args: Args) ExecError!?lish.Value {
+fn endOp(self: *Runner, args: Args) ExecutionError!?lish.Value {
     _ = args;
     self.endScene();
     return null;

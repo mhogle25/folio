@@ -120,11 +120,11 @@ zig fetch --save git+https://github.com/mhogle25/folio.git
 Wire it up in `build.zig` alongside lish:
 
 ```zig
-const lish_dep = b.dependency("lish", .{ .target = target, .optimize = optimize });
-const lish_mod = lish_dep.module("lish");
+const lish_dependency = b.dependency("lish", .{ .target = target, .optimize = optimize });
+const lish_mod = lish_dependency.module("lish");
 
-const folio_dep = b.dependency("folio", .{ .target = target, .optimize = optimize });
-const folio_mod = folio_dep.module("folio");
+const folio_dependency = b.dependency("folio", .{ .target = target, .optimize = optimize });
+const folio_mod = folio_dependency.module("folio");
 
 your_module.addImport("lish", lish_mod);
 your_module.addImport("folio", folio_mod);
@@ -141,7 +141,7 @@ const folio = @import("folio");
 
 var compile_result = try folio.compileFile(io, "scene.folio", allocator);
 
-var prog = switch (compile_result) {
+var programme = switch (compile_result) {
     .ok => |p| p,
     .err => |*errors| {
         defer errors.deinit();
@@ -149,7 +149,7 @@ var prog = switch (compile_result) {
         return error.CompileFailed;
     },
 };
-defer prog.deinit();
+defer programme.deinit();
 ```
 
 `write` prints each mistake the way lish prints its own, with the line marked (`errors.items()` gives each one's message and byte span to show them another way):
@@ -216,7 +216,7 @@ const MyTarget = struct {
 
 // 2. Create session: builtins and folio ops registered automatically
 var my_target = MyTarget{};
-const session = try folio.FolioSession.init(&prog, my_target.renderTarget(), .{}, allocator);
+const session = try folio.FolioSession.init(&programme, my_target.renderTarget(), .{}, allocator);
 defer session.deinit();
 
 // 3. Load a scene (error.UnknownScene if there's none) and drive the loop
@@ -234,7 +234,7 @@ if (state == .waiting) {
 Pass `FolioSessionConfig` to customise the session:
 
 ```zig
-const session = try folio.FolioSession.init(&prog, my_target.renderTarget(), .{
+const session = try folio.FolioSession.init(&programme, my_target.renderTarget(), .{
     .runner_config = .{ .chars_per_sec = 30.0, .confirm_skips = false },
     .scope = &my_scope,
     .fragments = &.{ my_ops.registerAll },
@@ -255,7 +255,7 @@ try lish.builtins.registerAll(&registry, allocator);
 
 var my_target = MyTarget{};
 var runner = try folio.runner.Runner.init(
-    &prog,
+    &programme,
     &registry,
     &lish.Scope.EMPTY,
     my_target.renderTarget(),
@@ -369,7 +369,7 @@ try scope.setValue(allocator, "playerName", .{ .string = "Aiden" });
 const greet_expr = ...; // lish.exec.Expression
 try scope.setExpression(allocator, "greeting", greet_expr);
 
-var runner = try Runner.init(&prog, &registry, &scope, target, .{}, allocator);
+var runner = try Runner.init(&programme, &registry, &scope, target, .{}, allocator);
 ```
 
 In the script:

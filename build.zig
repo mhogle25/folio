@@ -4,11 +4,11 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    const lish_dep = b.dependency("lish", .{
+    const lish_dependency = b.dependency("lish", .{
         .target = target,
         .optimize = optimize,
     });
-    const lish_mod = lish_dep.module("lish");
+    const lish_mod = lish_dependency.module("lish");
 
     const mod = b.addModule("folio", .{
         .root_source_file = b.path("src/root.zig"),
@@ -32,17 +32,17 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(exe);
 
-    const run_cmd = b.addRunArtifact(exe);
-    run_cmd.step.dependOn(b.getInstallStep());
-    run_cmd.addPassthruArgs();
+    const run_command = b.addRunArtifact(exe);
+    run_command.step.dependOn(b.getInstallStep());
+    run_command.addPassthruArgs();
     const run_step = b.step("run", "Run the folio terminal player");
-    run_step.dependOn(&run_cmd.step);
+    run_step.dependOn(&run_command.step);
 
     // Cross-language artifact generator. Reflects over src/token.zig and emits
     // the character constants tree-sitter-folio's JS + C build vendors via its
     // sync step. Run with `zig build gen`; not part of the default build (the
     // output directory is passed as the first argument). Mirrors lish.
-    const gen_exe = b.addExecutable(.{
+    const generator_exe = b.addExecutable(.{
         .name = "gen",
         .root_module = b.createModule(.{
             .root_source_file = b.path("tools/gen.zig"),
@@ -53,10 +53,10 @@ pub fn build(b: *std.Build) void {
             },
         }),
     });
-    const run_gen = b.addRunArtifact(gen_exe);
-    run_gen.addDirectoryArg2(b.path("generated"), .{});
-    const gen_step = b.step("gen", "Generate cross-language artifacts from token.zig");
-    gen_step.dependOn(&run_gen.step);
+    const run_generator = b.addRunArtifact(generator_exe);
+    run_generator.addDirectoryArg2(b.path("generated"), .{});
+    const generate_step = b.step("gen", "Generate cross-language artifacts from token.zig");
+    generate_step.dependOn(&run_generator.step);
 
     const mod_tests = b.addTest(.{
         .root_module = mod,

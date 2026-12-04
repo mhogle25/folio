@@ -27,12 +27,12 @@ test "scanner corpus: every `}` case matches folio's scanBraceContent" {
         // region. The leading scene header is required so folio's lexer accepts
         // the input; `{` opens the inline_lish that scanBraceContent will scan.
         const prefix = "::main\n{";
-        var synth: std.ArrayList(u8) = .empty;
-        defer synth.deinit(allocator);
-        try synth.appendSlice(allocator, prefix);
-        try synth.appendSlice(allocator, parsed.source);
+        var synthetic: std.ArrayList(u8) = .empty;
+        defer synthetic.deinit(allocator);
+        try synthetic.appendSlice(allocator, prefix);
+        try synthetic.appendSlice(allocator, parsed.source);
 
-        const tokens = try folio.lexer.tokenize(synth.items, allocator);
+        const tokens = try folio.lexer.tokenize(synthetic.items, allocator);
         defer allocator.free(tokens);
 
         try std.testing.expect(tokens.len >= 2);
