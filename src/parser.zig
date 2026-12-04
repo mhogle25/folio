@@ -58,12 +58,12 @@ pub fn parse(source: []const u8, tokens: []const Token, allocator: std.mem.Alloc
             },
             .beat_break => try current_beats.append(memory, try closeBeatNodes(memory, &current_nodes)),
             .text => try current_nodes.append(memory, .{ .text = token.value }),
-            .char_string => try current_nodes.append(memory, .{ .char_string = token.value }),
+            .typewriter_string => try current_nodes.append(memory, .{ .typewriter_string = token.value }),
             .instant_string => try current_nodes.append(memory, .{ .instant_string = token.value }),
-            .lish_inline => try current_nodes.append(memory, .{ .lish_inline = token.value }),
-            .lish_defer => try current_nodes.append(memory, .{ .lish_defer = token.value }),
+            .inline_lish => try current_nodes.append(memory, .{ .inline_lish = token.value }),
+            .deferred_lish => try current_nodes.append(memory, .{ .deferred_lish = token.value }),
             .instant_lish => try current_nodes.append(memory, .{ .instant_lish = token.value }),
-            .char_lish => try current_nodes.append(memory, .{ .char_lish = token.value }),
+            .typewriter_lish => try current_nodes.append(memory, .{ .typewriter_lish = token.value }),
             .eof => {
                 try finishScene(memory, &scenes, &unplayable, current, &current_beats, &current_nodes);
                 break;
@@ -269,19 +269,19 @@ test "all node types parsed correctly" {
     const beat = script.getScene("main").?[0];
     try std.testing.expectEqual(@as(usize, 7), beat.len);
     try std.testing.expect(beat[0] == .text);
-    try std.testing.expect(beat[1] == .char_string);
-    try std.testing.expect(beat[2] == .lish_inline);
-    try std.testing.expect(beat[3] == .lish_defer);
+    try std.testing.expect(beat[1] == .typewriter_string);
+    try std.testing.expect(beat[2] == .inline_lish);
+    try std.testing.expect(beat[3] == .deferred_lish);
     try std.testing.expect(beat[4] == .instant_string);
     try std.testing.expect(beat[5] == .instant_lish);
-    try std.testing.expect(beat[6] == .char_lish);
+    try std.testing.expect(beat[6] == .typewriter_lish);
 }
 
 test "a block node holds the lish inside its braces, as a slice of the source" {
     const source = "::main\n{ color \"red\" }";
     var script = try parseSource(source, std.testing.allocator);
     defer script.deinit();
-    const text = script.getScene("main").?[0][0].lish_inline;
+    const text = script.getScene("main").?[0][0].inline_lish;
     try std.testing.expectEqualStrings("color \"red\"", text);
     try std.testing.expectEqual(@as(usize, 9), lexer.offsetOf(source, text));
 }

@@ -4,12 +4,12 @@ const std = @import("std");
 /// the lish inside its braces, parsed when the script is compiled.
 pub const Node = union(enum) {
     text: []const u8,
-    char_string: []const u8,
+    typewriter_string: []const u8,
     instant_string: []const u8,
-    lish_inline: []const u8,
-    lish_defer: []const u8,
+    inline_lish: []const u8,
+    deferred_lish: []const u8,
     instant_lish: []const u8,
-    char_lish: []const u8,
+    typewriter_lish: []const u8,
 };
 
 pub const Beat = []const Node;

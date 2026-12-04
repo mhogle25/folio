@@ -88,8 +88,8 @@ pub const RunnerConfig = struct {
     chars_per_sec: f64 = SpeedPreset.normal.charactersPerSecond(),
     /// If true, confirm() while emitting flushes the current section instantly.
     confirm_skips: bool = true,
-    /// If true, text nodes are emitted instantly instead of character by character; char_string and
-    /// char_lish nodes are always typed.
+    /// If true, text nodes are emitted instantly instead of character by character; typewriter_string and
+    /// typewriter_lish nodes are always typed.
     instant_mode: bool = false,
 };
 
@@ -371,13 +371,13 @@ pub const Runner = struct {
         }
 
         switch (beat[self.node_index]) {
-            .lish_inline => |block| {
+            .inline_lish => |block| {
                 // Fires at typewriter position: immediately before the next character.
                 self.node_index += 1;
                 _ = try self.runBlock(block);
                 return true;
             },
-            .lish_defer => |block| {
+            .deferred_lish => |block| {
                 // Queued for confirm time: fires when the player advances.
                 self.node_index += 1;
                 try self.deferUnit(block);
@@ -404,13 +404,13 @@ pub const Runner = struct {
                 self.char_index = 0;
                 return true;
             },
-            .char_string => |text| {
+            .typewriter_string => |text| {
                 // Always char-by-char regardless of instant_mode.
                 self.current_text = text;
                 self.char_index = 0;
                 return true;
             },
-            .char_lish => |block| {
+            .typewriter_lish => |block| {
                 // Always char-by-char; evaluate once then drip.
                 self.current_text = try self.evaluateToString(block);
                 self.char_index = 0;
@@ -440,11 +440,11 @@ pub const Runner = struct {
             const prog_node = beat[self.node_index];
             self.node_index += 1;
             switch (prog_node) {
-                .lish_inline => |block| _ = try self.runBlock(block),
-                .lish_defer => |block| try self.deferUnit(block),
-                .text, .char_string => |text| try self.render_target.appendText(text),
+                .inline_lish => |block| _ = try self.runBlock(block),
+                .deferred_lish => |block| try self.deferUnit(block),
+                .text, .typewriter_string => |text| try self.render_target.appendText(text),
                 .instant_string => |text| try self.render_target.appendText(text),
-                .char_lish, .instant_lish => |block| {
+                .typewriter_lish, .instant_lish => |block| {
                     const text = try self.evaluateToString(block);
                     if (text.len > 0) try self.render_target.appendText(text);
                 },
@@ -761,7 +761,7 @@ test "instant_string emits all at once" {
     try std.testing.expectEqual(RunnerState.waiting, runner.getState());
 }
 
-test "char_string always typewriter even in instant_mode" {
+test "typewriter_string always typewriter even in instant_mode" {
     var prog = try parseAndCompile("::main\n@\"hi\"", std.testing.allocator);
     defer prog.deinit();
 
@@ -891,8 +891,8 @@ const FireCounter = struct {
     }
 };
 
-test "lish_inline fires between preceding and following text" {
-    // Beat: text("A"), lish_inline(ping), text("B")
+test "inline_lish fires between preceding and following text" {
+    // Beat: text("A"), inline_lish(ping), text("B")
     // After 'A' is emitted, ping fires and 'B' is loaded, but not yet emitted.
     var prog = try parseAndCompile("::main\nA{ ping }B", std.testing.allocator);
     defer prog.deinit();
@@ -925,8 +925,8 @@ test "lish_inline fires between preceding and following text" {
     try std.testing.expectEqual(RunnerState.emitting, runner.getState());
 }
 
-test "lish_inline at beat end fires when waiting state begins" {
-    // Beat: text("A"), lish_inline(ping): inline is the last node
+test "inline_lish at beat end fires when waiting state begins" {
+    // Beat: text("A"), inline_lish(ping): inline is the last node
     var prog = try parseAndCompile("::main\nA{ ping }", std.testing.allocator);
     defer prog.deinit();
 
@@ -951,8 +951,8 @@ test "lish_inline at beat end fires when waiting state begins" {
     try std.testing.expectEqual(RunnerState.waiting, runner.getState());
 }
 
-test "lish_defer does not fire during advance, fires on confirm" {
-    // Beat: text("AB"), lish_defer(ping): deferred should be silent until confirm
+test "deferred_lish does not fire during advance, fires on confirm" {
+    // Beat: text("AB"), deferred_lish(ping): deferred should be silent until confirm
     var prog = try parseAndCompile("::main\nAB%{ ping }", std.testing.allocator);
     defer prog.deinit();
 
@@ -983,7 +983,7 @@ test "lish_defer does not fire during advance, fires on confirm" {
     try std.testing.expectEqual(@as(usize, 1), counter.count);
 }
 
-test "lish_defer fires in declaration order" {
+test "deferred_lish fires in declaration order" {
     // Two deferred pings: both fire on confirm, first then second
     var prog = try parseAndCompile("::main\n%{ ping }%{ ping }", std.testing.allocator);
     defer prog.deinit();
@@ -1012,7 +1012,7 @@ test "lish_defer fires in declaration order" {
     try std.testing.expectEqual(@as(usize, 2), counter.count);
 }
 
-test "lish_inline runtime error is reported" {
+test "inline_lish runtime error is reported" {
     // 'unknown' is not registered: should produce a runtime error
     var prog = try parseAndCompile("::main\nA{ unknown }B", std.testing.allocator);
     defer prog.deinit();
@@ -1031,7 +1031,7 @@ test "lish_inline runtime error is reported" {
     try std.testing.expectEqual(@as(usize, 1), target.error_log.items.len);
 }
 
-test "lish_defer runtime error is reported on confirm" {
+test "deferred_lish runtime error is reported on confirm" {
     var prog = try parseAndCompile("::main\nAB%{ unknown }", std.testing.allocator);
     defer prog.deinit();
 

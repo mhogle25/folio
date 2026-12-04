@@ -5,15 +5,15 @@
 #define FOLIO_TREE_SITTER_CONSTANTS_H
 
 // Structural source characters.
-#define FOLIO_SCENE_SIGIL   ':'
-#define FOLIO_BEAT_SIGIL    ';'
-#define FOLIO_BLOCK_OPEN    '{'
-#define FOLIO_BLOCK_CLOSE   '}'
-#define FOLIO_DEFER_SIGIL   '%'
-#define FOLIO_INSTANT_SIGIL '#'
-#define FOLIO_CHAR_SIGIL    '@'
-#define FOLIO_QUOTE_DOUBLE  '"'
-#define FOLIO_QUOTE_SINGLE  '\''
-#define FOLIO_BACKSLASH     '\\'
+#define FOLIO_SCENE_SIGIL      ':'
+#define FOLIO_BEAT_SIGIL       ';'
+#define FOLIO_BLOCK_OPEN       '{'
+#define FOLIO_BLOCK_CLOSE      '}'
+#define FOLIO_DEFERRED_SIGIL   '%'
+#define FOLIO_INSTANT_SIGIL    '#'
+#define FOLIO_TYPEWRITER_SIGIL '@'
+#define FOLIO_QUOTE_DOUBLE     '"'
+#define FOLIO_QUOTE_SINGLE     '\''
+#define FOLIO_BACKSLASH        '\\'
 
 #endif

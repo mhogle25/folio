@@ -25,7 +25,7 @@ test "scanner corpus: every `}` case matches folio's scanBraceContent" {
 
         // Synthesize a folio source where the case body lives inside a sigil
         // region. The leading scene header is required so folio's lexer accepts
-        // the input; `{` opens the lish_inline that scanBraceContent will scan.
+        // the input; `{` opens the inline_lish that scanBraceContent will scan.
         const prefix = "::main\n{";
         var synth: std.ArrayList(u8) = .empty;
         defer synth.deinit(allocator);
@@ -36,7 +36,7 @@ test "scanner corpus: every `}` case matches folio's scanBraceContent" {
         defer allocator.free(tokens);
 
         try std.testing.expect(tokens.len >= 2);
-        try std.testing.expectEqual(folio.token.TokenType.lish_inline, tokens[1].token_type);
+        try std.testing.expectEqual(folio.token.TokenType.inline_lish, tokens[1].token_type);
 
         // The corpus boundary is the byte offset of `}` within the case source.
         // folio's scanBraceContent returns the content up to but not including

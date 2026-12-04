@@ -50,11 +50,11 @@ Something catch your eye?
 |-------|------|----------|
 | *(text)* | text | Typewriter character-by-character. Affected by `instant` mode. |
 | `#"..."` | instant string | Displayed all at once, bypasses typewriter. |
-| `@"..."` | char string | Always typewriter, even when instant mode is on. |
-| `{...}` | lish inline | Evaluates a lish expression at typewriter position (before the next character). Side-effects only. |
-| `%{...}` | lish defer | Queues a lish expression to fire when the player confirms. Side-effects only. |
+| `@"..."` | typewriter string | Always typewriter, even when instant mode is on. |
+| `{...}` | inline lish | Evaluates a lish expression at typewriter position (before the next character). Side-effects only. |
+| `%{...}` | deferred lish | Queues a lish expression to fire when the player confirms. Side-effects only. |
 | `#{...}` | instant lish | Evaluates a lish expression and displays the result instantly as text. |
-| `@{...}` | char lish | Evaluates a lish expression and displays the result character-by-character. |
+| `@{...}` | typewriter lish | Evaluates a lish expression and displays the result character-by-character. |
 
 Both `"double-quoted"` and `'single-quoted'` forms are accepted for all string sigils (`#"..."`, `#'...'`, `@"..."`, `@'...'`). Quoted strings support escape sequences:
 

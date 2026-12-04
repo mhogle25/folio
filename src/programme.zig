@@ -19,12 +19,12 @@ pub const ProgrammeBlock = struct {
 
 pub const ProgrammeNode = union(enum) {
     text: []const u8,
-    char_string: []const u8,
+    typewriter_string: []const u8,
     instant_string: []const u8,
-    lish_inline: ProgrammeBlock,
-    lish_defer: ProgrammeBlock,
+    inline_lish: ProgrammeBlock,
+    deferred_lish: ProgrammeBlock,
     instant_lish: ProgrammeBlock,
-    char_lish: ProgrammeBlock,
+    typewriter_lish: ProgrammeBlock,
 };
 
 pub const ProgrammeBeat = []const ProgrammeNode;
@@ -209,12 +209,12 @@ const Compiler = struct {
     fn node(self: Compiler, source_node: Node) Allocator.Error!?ProgrammeNode {
         return switch (source_node) {
             .text => |text| .{ .text = try self.memory.dupe(u8, text) },
-            .char_string => |raw| .{ .char_string = (try self.string(raw)) orelse return null },
+            .typewriter_string => |raw| .{ .typewriter_string = (try self.string(raw)) orelse return null },
             .instant_string => |raw| .{ .instant_string = (try self.string(raw)) orelse return null },
-            .lish_inline => |text| .{ .lish_inline = (try self.block(text)) orelse return null },
-            .lish_defer => |text| .{ .lish_defer = (try self.block(text)) orelse return null },
+            .inline_lish => |text| .{ .inline_lish = (try self.block(text)) orelse return null },
+            .deferred_lish => |text| .{ .deferred_lish = (try self.block(text)) orelse return null },
             .instant_lish => |text| .{ .instant_lish = (try self.block(text)) orelse return null },
-            .char_lish => |text| .{ .char_lish = (try self.block(text)) orelse return null },
+            .typewriter_lish => |text| .{ .typewriter_lish = (try self.block(text)) orelse return null },
         };
     }
 
@@ -298,7 +298,7 @@ test "compile valid lish expression" {
         .ok => |*prog| {
             defer prog.deinit();
             const beat = prog.getScene("main").?[0];
-            try std.testing.expect(beat[0] == .lish_inline);
+            try std.testing.expect(beat[0] == .inline_lish);
         },
         .err => |*errors| {
             errors.deinit();
@@ -387,13 +387,13 @@ test "escaped double quote in instant_string" {
     }
 }
 
-test "escaped single quote in char_string" {
+test "escaped single quote in typewriter_string" {
     var result = try compileSource("::main\n@'it\\'s alive'", std.testing.allocator);
     switch (result) {
         .ok => |*prog| {
             defer prog.deinit();
             const beat = prog.getScene("main").?[0];
-            try std.testing.expectEqualStrings("it's alive", beat[0].char_string);
+            try std.testing.expectEqualStrings("it's alive", beat[0].typewriter_string);
         },
         .err => |*errors| {
             errors.deinit();
@@ -435,7 +435,7 @@ test "invalid escape in instant_string produces compile error" {
     }
 }
 
-test "invalid escape in char_string produces compile error" {
+test "invalid escape in typewriter_string produces compile error" {
     var result = try compileSource("::main\n@'bad\\qescape'", std.testing.allocator);
     switch (result) {
         .ok => |*prog| {

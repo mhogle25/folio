@@ -107,13 +107,13 @@ const Lexer = struct {
             if (character == tok.BLOCK_OPEN) {
                 self.pos += 1;
                 const content = try self.scanBraceContent();
-                return Token{ .token_type = .lish_inline, .value = content, .start = start };
+                return Token{ .token_type = .inline_lish, .value = content, .start = start };
             }
 
-            if (character == tok.DEFER_SIGIL and self.peekAt(1) == tok.BLOCK_OPEN) {
+            if (character == tok.DEFERRED_SIGIL and self.peekAt(1) == tok.BLOCK_OPEN) {
                 self.pos += 2;
                 const content = try self.scanBraceContent();
-                return Token{ .token_type = .lish_defer, .value = content, .start = start };
+                return Token{ .token_type = .deferred_lish, .value = content, .start = start };
             }
 
             if (character == tok.INSTANT_SIGIL) {
@@ -130,17 +130,17 @@ const Lexer = struct {
                 }
             }
 
-            if (character == tok.CHAR_SIGIL) {
+            if (character == tok.TYPEWRITER_SIGIL) {
                 if (self.peekAt(1) == tok.QUOTE_DOUBLE or self.peekAt(1) == tok.QUOTE_SINGLE) {
                     const quote = self.source[self.pos + 1];
                     self.pos += 2;
                     const content = try self.scanQuotedString(quote);
-                    return Token{ .token_type = .char_string, .value = content, .start = start };
+                    return Token{ .token_type = .typewriter_string, .value = content, .start = start };
                 }
                 if (self.peekAt(1) == tok.BLOCK_OPEN) {
                     self.pos += 2;
                     const content = try self.scanBraceContent();
-                    return Token{ .token_type = .char_lish, .value = content, .start = start };
+                    return Token{ .token_type = .typewriter_lish, .value = content, .start = start };
                 }
             }
 
@@ -170,11 +170,11 @@ const Lexer = struct {
         while (self.pos < self.source.len) {
             switch (self.source[self.pos]) {
                 tok.NEWLINE, tok.BLOCK_OPEN => break,
-                tok.DEFER_SIGIL => if (self.peekAt(1) == tok.BLOCK_OPEN) break,
+                tok.DEFERRED_SIGIL => if (self.peekAt(1) == tok.BLOCK_OPEN) break,
                 tok.INSTANT_SIGIL => if (self.peekAt(1) == tok.BLOCK_OPEN or
                     self.peekAt(1) == tok.QUOTE_DOUBLE or
                     self.peekAt(1) == tok.QUOTE_SINGLE) break,
-                tok.CHAR_SIGIL => if (self.peekAt(1) == tok.BLOCK_OPEN or
+                tok.TYPEWRITER_SIGIL => if (self.peekAt(1) == tok.BLOCK_OPEN or
                     self.peekAt(1) == tok.QUOTE_DOUBLE or
                     self.peekAt(1) == tok.QUOTE_SINGLE) break,
                 else => {},
@@ -296,58 +296,58 @@ test "newline emitted as text" {
     try std.testing.expectEqualStrings("\n", tokens[2].value);
 }
 
-test "lish inline" {
+test "inline lish" {
     const tokens = try tokenize("::main\n{ say \"hi\" }", std.testing.allocator);
     defer std.testing.allocator.free(tokens);
-    try std.testing.expectEqual(TokenType.lish_inline, tokens[1].token_type);
+    try std.testing.expectEqual(TokenType.inline_lish, tokens[1].token_type);
     try std.testing.expectEqualStrings("say \"hi\"", tokens[1].value);
 }
 
-test "lish inline trims whitespace from content" {
+test "inline lish trims whitespace from content" {
     const tokens = try tokenize("::main\n{   color \"red\"   }", std.testing.allocator);
     defer std.testing.allocator.free(tokens);
     try std.testing.expectEqualStrings("color \"red\"", tokens[1].value);
 }
 
-test "lish inline with nested braces" {
+test "inline lish with nested braces" {
     const tokens = try tokenize("::main\n{ if (x) { y } }", std.testing.allocator);
     defer std.testing.allocator.free(tokens);
-    try std.testing.expectEqual(TokenType.lish_inline, tokens[1].token_type);
+    try std.testing.expectEqual(TokenType.inline_lish, tokens[1].token_type);
     try std.testing.expectEqualStrings("if (x) { y }", tokens[1].value);
 }
 
-test "lish inline with single-quoted string containing braces" {
+test "inline lish with single-quoted string containing braces" {
     const tokens = try tokenize("::main\n{ say 'hello { world }' }", std.testing.allocator);
     defer std.testing.allocator.free(tokens);
-    try std.testing.expectEqual(TokenType.lish_inline, tokens[1].token_type);
+    try std.testing.expectEqual(TokenType.inline_lish, tokens[1].token_type);
     try std.testing.expectEqualStrings("say 'hello { world }'", tokens[1].value);
 }
 
-test "lish inline with inline comment containing close brace" {
+test "inline lish with inline comment containing close brace" {
     const tokens = try tokenize("::main\n{ say ## use } when stuck ## :data }", std.testing.allocator);
     defer std.testing.allocator.free(tokens);
-    try std.testing.expectEqual(TokenType.lish_inline, tokens[1].token_type);
+    try std.testing.expectEqual(TokenType.inline_lish, tokens[1].token_type);
     try std.testing.expectEqualStrings("say ## use } when stuck ## :data", tokens[1].value);
 }
 
-test "lish inline with inline comment containing open brace" {
+test "inline lish with inline comment containing open brace" {
     const tokens = try tokenize("::main\n{ set ## init { state ## :data }", std.testing.allocator);
     defer std.testing.allocator.free(tokens);
-    try std.testing.expectEqual(TokenType.lish_inline, tokens[1].token_type);
+    try std.testing.expectEqual(TokenType.inline_lish, tokens[1].token_type);
     try std.testing.expectEqualStrings("set ## init { state ## :data", tokens[1].value);
 }
 
-test "lish inline with to-EOL comment containing braces" {
+test "inline lish with to-EOL comment containing braces" {
     const tokens = try tokenize("::main\n{\n  say :x ## skip } here\n  :y\n}", std.testing.allocator);
     defer std.testing.allocator.free(tokens);
-    try std.testing.expectEqual(TokenType.lish_inline, tokens[1].token_type);
+    try std.testing.expectEqual(TokenType.inline_lish, tokens[1].token_type);
     try std.testing.expectEqualStrings("say :x ## skip } here\n  :y", tokens[1].value);
 }
 
-test "lish defer" {
+test "deferred lish" {
     const tokens = try tokenize("::main\n%{ scene \"next\" }", std.testing.allocator);
     defer std.testing.allocator.free(tokens);
-    try std.testing.expectEqual(TokenType.lish_defer, tokens[1].token_type);
+    try std.testing.expectEqual(TokenType.deferred_lish, tokens[1].token_type);
     try std.testing.expectEqualStrings("scene \"next\"", tokens[1].value);
 }
 
@@ -379,24 +379,24 @@ test "instant lish" {
     try std.testing.expectEqualStrings("player-name", tokens[1].value);
 }
 
-test "char string double quote" {
+test "typewriter string double quote" {
     const tokens = try tokenize("::main\n@\"hello\"", std.testing.allocator);
     defer std.testing.allocator.free(tokens);
-    try std.testing.expectEqual(TokenType.char_string, tokens[1].token_type);
+    try std.testing.expectEqual(TokenType.typewriter_string, tokens[1].token_type);
     try std.testing.expectEqualStrings("hello", tokens[1].value);
 }
 
-test "char string single quote" {
+test "typewriter string single quote" {
     const tokens = try tokenize("::main\n@'hello'", std.testing.allocator);
     defer std.testing.allocator.free(tokens);
-    try std.testing.expectEqual(TokenType.char_string, tokens[1].token_type);
+    try std.testing.expectEqual(TokenType.typewriter_string, tokens[1].token_type);
     try std.testing.expectEqualStrings("hello", tokens[1].value);
 }
 
-test "char-by-char lish" {
+test "typewriter lish" {
     const tokens = try tokenize("::main\n@{ player-name }", std.testing.allocator);
     defer std.testing.allocator.free(tokens);
-    try std.testing.expectEqual(TokenType.char_lish, tokens[1].token_type);
+    try std.testing.expectEqual(TokenType.typewriter_lish, tokens[1].token_type);
     try std.testing.expectEqualStrings("player-name", tokens[1].value);
 }
 
@@ -405,7 +405,7 @@ test "mixed line: text and sigils interleaved" {
     defer std.testing.allocator.free(tokens);
     try std.testing.expectEqual(TokenType.text, tokens[1].token_type);
     try std.testing.expectEqualStrings("hello ", tokens[1].value);
-    try std.testing.expectEqual(TokenType.lish_inline, tokens[2].token_type);
+    try std.testing.expectEqual(TokenType.inline_lish, tokens[2].token_type);
     try std.testing.expectEqualStrings("color \"red\"", tokens[2].value);
     try std.testing.expectEqual(TokenType.text, tokens[3].token_type);
     try std.testing.expectEqualStrings(" world", tokens[3].value);
@@ -507,10 +507,10 @@ test "each token starts at its first byte, after a sigil string and non-ASCII te
         .{ .token_type = .text, .at = "hello " },
         .{ .token_type = .instant_string, .at = "#\"hi\"" },
         .{ .token_type = .text, .at = " {" },
-        .{ .token_type = .lish_inline, .at = "{ say 1 }" },
+        .{ .token_type = .inline_lish, .at = "{ say 1 }" },
         .{ .token_type = .text, .at = "\n" },
         .{ .token_type = .text, .at = "\u{e9}t\u{e9} \u{1f600} \u{4e2d}{" },
-        .{ .token_type = .lish_inline, .at = "{ say 2 }" },
+        .{ .token_type = .inline_lish, .at = "{ say 2 }" },
         .{ .token_type = .text, .at = "\n;;" },
         .{ .token_type = .beat_break, .at = ";;" },
         .{ .token_type = .text, .at = "\n" },
@@ -534,7 +534,7 @@ test "full script" {
     const tokens = try tokenize(source, std.testing.allocator);
     defer std.testing.allocator.free(tokens);
     try std.testing.expectEqual(TokenType.scene_decl, tokens[0].token_type);
-    try std.testing.expectEqual(TokenType.lish_inline, tokens[1].token_type);
+    try std.testing.expectEqual(TokenType.inline_lish, tokens[1].token_type);
     try std.testing.expectEqual(TokenType.text, tokens[2].token_type);
     try std.testing.expectEqual(TokenType.instant_lish, tokens[3].token_type);
     try std.testing.expectEqual(TokenType.text, tokens[4].token_type);

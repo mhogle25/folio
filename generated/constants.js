@@ -3,14 +3,14 @@
 
 module.exports = {
     // Structural source characters.
-    SCENE_SIGIL:   ':',
-    BEAT_SIGIL:    ';',
-    BLOCK_OPEN:    '{',
-    BLOCK_CLOSE:   '}',
-    DEFER_SIGIL:   '%',
-    INSTANT_SIGIL: '#',
-    CHAR_SIGIL:    '@',
-    QUOTE_DOUBLE:  '"',
-    QUOTE_SINGLE:  "'",
-    BACKSLASH:     '\\',
+    SCENE_SIGIL:      ':',
+    BEAT_SIGIL:       ';',
+    BLOCK_OPEN:       '{',
+    BLOCK_CLOSE:      '}',
+    DEFERRED_SIGIL:   '%',
+    INSTANT_SIGIL:    '#',
+    TYPEWRITER_SIGIL: '@',
+    QUOTE_DOUBLE:     '"',
+    QUOTE_SINGLE:     "'",
+    BACKSLASH:        '\\',
 };
