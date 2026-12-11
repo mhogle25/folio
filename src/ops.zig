@@ -250,6 +250,6 @@ test "the presets a script can name are the enums' own names, in their order" {
         const operation = registry.getOperation(case.op) orelse return error.TestExpectedOperation;
         const members = operation.signature.params[0].type.one_of.members;
         try testing.expectEqual(case.names.len + 1, members.len);
-        for (case.names, members[1..]) |name, member| try testing.expectEqualStrings(name, member.literal);
+        for (case.names, members[1..]) |name, member| try testing.expectEqualStrings(name, member.literal.string);
     }
 }
