@@ -13,7 +13,7 @@ const Runner = runner_mod.Runner;
 const SpeedPreset = runner_mod.SpeedPreset;
 const DelayPreset = runner_mod.DelayPreset;
 
-const on_off = [_]Param{.{ .name = "on", .arity = .optional }};
+const on_off = [_]Param{.{ .name = "on", .type = .{ .one_of = .{ .members = &.{ .any, .none } } }, .arity = .optional }};
 
 pub const INSTANT_ID = "instant";
 pub const FFWD_ID = "ffwd";
@@ -235,6 +235,18 @@ test "registerMetadataInto exposes exactly folio's ops" {
         }
     }
     try testing.expectEqual(names.len, folio_count);
+}
+
+test "instant and ffwd say their on takes none, which turns the mode off" {
+    var registry = Registry.init(testing.allocator);
+    defer registry.deinit(testing.allocator);
+    try registerMetadataInto(&registry, testing.allocator);
+
+    const none: LishType = .none;
+    for ([_][]const u8{ INSTANT_ID, FFWD_ID }) |op| {
+        const operation = registry.getOperation(op) orelse return error.TestExpectedOperation;
+        try testing.expect(try none.fits(operation.signature.params[0].type, testing.allocator));
+    }
 }
 
 test "the presets a script can name are the enums' own names, in their order" {
